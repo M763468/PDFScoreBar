@@ -455,6 +455,7 @@ def validate_local_pdf(
 
     try:
         import fitz
+
         from src.common.pdf_render_scale import pdf_render_matrix
 
         with fitz.open(stream=payload, filetype="pdf") as document:

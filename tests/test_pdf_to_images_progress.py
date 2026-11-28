@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import cv2
@@ -42,6 +45,19 @@ def test_pdf_to_images_cli_requires_explicit_input_and_output_paths():
     args = parse_args(["--pdf", "score.pdf", "--output-dir", "artifacts/rendered"])
     assert args.pdf == Path("score.pdf")
     assert args.output_dir == Path("artifacts/rendered")
+
+
+def test_pdf_to_images_can_run_as_a_standalone_script(tmp_path):
+    script = Path(__file__).resolve().parents[1] / "src" / "pdf_to_images.py"
+    result = subprocess.run(
+        [sys.executable, str(script), "--help"],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": ""},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--output-dir" in result.stdout
 
 
 @pytest.mark.parametrize("rotation, size", [(0, (2482, 3508)), (90, (3508, 2482))])

@@ -12,7 +12,10 @@ import cv2
 import fitz  # PyMuPDF
 import numpy as np
 
-from src.common.pdf_render_scale import pdf_render_matrix
+if __package__:
+    from .common.pdf_render_scale import pdf_render_matrix
+else:
+    from common.pdf_render_scale import pdf_render_matrix
 
 logger = logging.getLogger(__name__)
 

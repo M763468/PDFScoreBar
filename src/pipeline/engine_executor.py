@@ -234,13 +234,17 @@ class PipelineJobExecutor:
         return deepcopy(load_yaml(self.base_config_path))
 
     @staticmethod
-    def _dpi(config: Mapping[str, Any]) -> float:
+    def _pdf_render_options(config: Mapping[str, Any]) -> tuple[float, bool]:
         inputs = config.get("inputs")
         if isinstance(inputs, Mapping):
             pdf = inputs.get("pdf_to_images")
-            if isinstance(pdf, Mapping) and pdf.get("dpi") is not None:
-                return float(pdf["dpi"])
-        return 300.0
+            if isinstance(pdf, Mapping):
+                dpi = pdf.get("dpi")
+                return (
+                    float(dpi) if dpi is not None else 300.0,
+                    bool(pdf.get("normalize_oversized_scans", True)),
+                )
+        return 300.0, True
 
     def _input_reference(self, request: JobRequest) -> str:
         reference = str(request.input["reference"])
@@ -274,9 +278,11 @@ class PipelineJobExecutor:
         pdf = deepcopy(inputs.get("pdf_to_images") or {})
         if not isinstance(pdf, dict):
             raise ValueError("base config inputs.pdf_to_images must be a mapping")
+        dpi, normalize_oversized_scans = self._pdf_render_options(config)
         pdf.update(
             {
-                "dpi": self._dpi(config),
+                "dpi": dpi,
+                "normalize_oversized_scans": normalize_oversized_scans,
                 "pages": ",".join(str(page) for page in pages),
                 "target_width": None,
                 "target_height": None,
@@ -372,6 +378,7 @@ class PipelineJobExecutor:
 
         try:
             config = self._load_config()
+            dpi, normalize_oversized_scans = self._pdf_render_options(config)
             reference = self._input_reference(request)
             resolved = resolve_local_input_path(
                 reference, allowed_root=self.input_root, policy=self.safety_policy
@@ -380,7 +387,8 @@ class PipelineJobExecutor:
                 str(resolved),
                 allowed_root=self.input_root,
                 requested_pages=request.config_overrides.get("pages"),
-                render_dpi=self._dpi(config),
+                render_dpi=dpi,
+                normalize_oversized_scans=normalize_oversized_scans,
                 policy=self.safety_policy,
             )
             source_name = meta.source_name
@@ -415,7 +423,8 @@ class PipelineJobExecutor:
                 str(staged_input),
                 allowed_root=staged_input.parent,
                 requested_pages=request.config_overrides.get("pages"),
-                render_dpi=self._dpi(config),
+                render_dpi=dpi,
+                normalize_oversized_scans=normalize_oversized_scans,
                 policy=self.safety_policy,
             )
             if staged_meta.sha256 != meta.sha256:

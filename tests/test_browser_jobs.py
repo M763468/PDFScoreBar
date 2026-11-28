@@ -39,6 +39,7 @@ def local_app(tmp_path):
             status=JobStatus.SUCCEEDED,
             provenance=dict(engine_version="1", pipeline_version="1", source_commit="test"),
             pages=dict(requested=1, processed=1, skipped=0),
+            warnings=({"code": "final_materialization_warning", "message": "Check page 1."},),
             artifacts=(
                 ArtifactDescriptor(
                     artifact_id="final.pdf",
@@ -108,6 +109,8 @@ def test_queue_progress_result_restart_and_mixup(local_app):
     assert request("GET", f"/jobs/{first}/pdf")[0] == 404
     release.set()
     wait_until_finished(jobs)
+    listed = {job["id"]: job for job in json.loads(request("GET", "/api/jobs")[1])["jobs"]}
+    assert listed[first]["warnings"] == ["Check page 1."]
     for job_id, pdf in ((first, b"%PDF-first"), (second, b"%PDF-second")):
         assert request("GET", f"/jobs/{job_id}/pdf") == (200, pdf)
     restarted = Jobs(jobs.root)

@@ -108,6 +108,36 @@ def test_final_pdf_summary_uses_physical_page_without_changing_correction_number
     assert json.loads(handoff.read_text())["pages"][0]["page_number"] == 1
 
 
+@pytest.mark.parametrize("staff_height, should_warn", [(20, True), (50, False)])
+def test_final_output_warns_about_many_thin_systems(tmp_path, staff_height, should_warn):
+    handoff, run = _setup_final_output_fixture(tmp_path)
+    image_path = handoff.parent / "pages" / "page_001" / "source.png"
+    Image.new("RGB", (300, 4000), "white").save(image_path)
+    handoff_payload = json.loads(handoff.read_text())
+    handoff_payload["pages"][0].update(source_page_number=5, page_size_points=[72, 960])
+    _write_json(handoff, handoff_payload)
+    numbering_path = run / "outputs" / "page_001" / "numbering_final.json"
+    numbering = json.loads(numbering_path.read_text())
+    page = numbering["pages"][0]
+    page["height"] = 4000
+    page["systems"] = [
+        {
+            "staves": [{"bbox": [80, top, 260, top + staff_height]}],
+            "measures": [{"number": i, "bbox": [90, top, 160, top + staff_height]}],
+        }
+        for i, top in enumerate(range(90, 3500, 90), start=1)
+    ]
+    _write_json(numbering_path, numbering)
+
+    summary = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+    assert Path(summary["final_pdf"]).is_file()
+    if should_warn:
+        assert len(summary["warnings"]) == 1
+        assert summary["warnings"][0].startswith("Page 5: detected 37 systems")
+    else:
+        assert summary["warnings"] == []
+
+
 def test_materialize_corrected_final_outputs_creates_clean_pdf_and_review_summary(tmp_path):
     handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
 

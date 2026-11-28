@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence
 
 import cv2
 import fitz  # PyMuPDF
 import numpy as np
+
+from src.common.pdf_render_scale import pdf_render_matrix
+
+logger = logging.getLogger(__name__)
 
 INTERPOLATION_MAP = {
     "nearest": cv2.INTER_NEAREST,
@@ -164,6 +169,7 @@ def render_pdf_to_memory(
     interpolation: str = "area",
     source_bytes: bytes | None = None,
     on_page_rendered: Callable[[int, int], None] | None = None,
+    normalize_oversized_scans: bool = False,
 ) -> List[tuple[int, np.ndarray]]:
     if source_bytes is None and not pdf_path.exists():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
@@ -177,7 +183,20 @@ def render_pdf_to_memory(
     with document_source as document:
         for page_index in pages:
             page = document.load_page(page_index)
-            matrix = fitz.Matrix(dpi / 72.0, dpi / 72.0)
+            matrix = pdf_render_matrix(
+                page,
+                dpi,
+                normalize_oversized_scans=(
+                    normalize_oversized_scans and target_width is None and target_height is None
+                ),
+            )
+            if matrix.a < dpi / 72.0:
+                logger.info(
+                    "Normalizing oversized scan on PDF page %d from %.1f to %.1f DPI",
+                    page_index + 1,
+                    dpi,
+                    matrix.a * 72.0,
+                )
             pix = page.get_pixmap(matrix=matrix, alpha=keep_alpha)
             image = pixmap_to_array(pix, keep_alpha=keep_alpha)
             image = resize_image(

@@ -281,6 +281,7 @@ class PipelineOrchestrator:
             interpolation=str(pdf_opts.get("interpolation", "area")),
             source_bytes=source_bytes,
             on_page_rendered=report_render_progress if self.telemetry is not None else None,
+            normalize_oversized_scans=bool(pdf_opts.get("normalize_oversized_scans", False)),
         )
 
         cache = get_image_cache()

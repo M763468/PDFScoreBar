@@ -1,8 +1,12 @@
 from pathlib import Path
 
 import fitz
+import pytest
+from PIL import Image
 
+from src.common.pdf_render_scale import pdf_render_matrix
 from src.pdf_to_images import parse_args, render_pdf_to_memory
+from src.pipeline.engine_input_safety import JobSafetyPolicy, validate_local_pdf
 
 
 def test_render_pdf_to_memory_reports_each_completed_page():
@@ -30,11 +34,55 @@ def test_render_pdf_to_memory_reports_each_completed_page():
 
 
 def test_pdf_to_images_cli_requires_explicit_input_and_output_paths():
-    import pytest
-
     with pytest.raises(SystemExit):
         parse_args([])
 
     args = parse_args(["--pdf", "score.pdf", "--output-dir", "artifacts/rendered"])
     assert args.pdf == Path("score.pdf")
     assert args.output_dir == Path("artifacts/rendered")
+
+
+@pytest.mark.parametrize("rotation, size", [(0, (2482, 3508)), (90, (3508, 2482))])
+def test_oversized_scan_preflight_and_render_use_matching_dimensions(tmp_path, rotation, size):
+    path = tmp_path / "scan.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=1449, height=2048)
+        page.insert_image(page.rect, pixmap=_scan_pixmap(1449, 2048))
+        page.set_rotation(rotation)
+        document.save(path)
+
+    metadata = validate_local_pdf(
+        path.name,
+        allowed_root=tmp_path,
+        normalize_oversized_scans=True,
+        policy=JobSafetyPolicy(max_render_pixels_per_page=10_000_000),
+    )
+    _, image = render_pdf_to_memory(path, dpi=300, pages=[0], normalize_oversized_scans=True)[0]
+    assert (metadata.pages[0].render_width_px, metadata.pages[0].render_height_px) == size
+    assert image.shape[:2] == size[::-1]
+
+
+def _scan_pixmap(width, height):
+    image = Image.new("L", (width, height), "white")
+    return fitz.Pixmap(fitz.csGRAY, width, height, image.tobytes(), False)
+
+
+@pytest.mark.parametrize("kind", ["vector", "partial", "tiled", "detailed", "ordinary"])
+def test_pdf_render_matrix_keeps_nominal_scale_for_other_pages(kind):
+    width, height = (595, 841) if kind == "ordinary" else (1449, 2048)
+    with fitz.open() as document:
+        page = document.new_page(width=width, height=height)
+        if kind == "vector":
+            page.draw_line((10, 10), (width - 10, 10))
+        elif kind == "tiled":
+            tile = _scan_pixmap(400, 400)
+            page.insert_image(fitz.Rect(0, 0, width, height / 2), pixmap=tile)
+            page.insert_image(fitz.Rect(0, height / 2, width, height), pixmap=tile)
+        elif kind == "partial":
+            page.insert_image(fitz.Rect(10, 10, 400, 400), pixmap=_scan_pixmap(400, 400))
+        else:
+            size = (3100, 4400) if kind == "detailed" else (600, 840)
+            page.insert_image(page.rect, pixmap=_scan_pixmap(*size), keep_proportion=False)
+        assert pdf_render_matrix(page, 300, normalize_oversized_scans=True) == fitz.Matrix(
+            300 / 72, 300 / 72
+        )

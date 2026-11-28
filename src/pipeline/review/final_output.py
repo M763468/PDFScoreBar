@@ -10,6 +10,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import fitz
@@ -541,6 +542,7 @@ def _render_final_page_image(
     page_id: str,
     page_number: int,
     page_width_points: float,
+    warnings: list[str],
     suppressed_rows: list[str] | None = None,
 ) -> tuple[Image.Image, list[dict[str, Any]]]:
     numbering_payload = _load_json_object(numbering_path, description=f"{page_id}.numbering_final")
@@ -552,6 +554,18 @@ def _render_final_page_image(
         suppressed_rows=suppressed_rows,
     )
     with Image.open(source_image_path) as image:
+        # A highly fragmented page combines an unusually large number of
+        # numbered systems with very thin top staves in page-relative units.
+        if len(records) >= 32:
+            staff_heights = [
+                record["top_staff_bbox"][3] - record["top_staff_bbox"][1] for record in records
+            ]
+            if median(staff_heights) < image.height * 0.01:
+                warnings.append(
+                    f"Page {page_number}: detected {len(records)} systems with unusually thin "
+                    "staves. Staff detection may have split the five-line staves. "
+                    "Check the measure numbers against the score."
+                )
         rendered = _draw_row_start_labels(
             image, records, pixels_per_point=image.width / page_width_points
         )
@@ -664,6 +678,7 @@ def materialize_corrected_final_outputs(
                 page_id=page_id,
                 page_number=page_number,
                 page_width_points=page_size_points[0],
+                warnings=warnings,
                 suppressed_rows=suppressed_rows,
             )
             if not row_records and not suppressed_rows:

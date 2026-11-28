@@ -77,6 +77,10 @@
       "role": "Verified model identities, download/cache and image/external asset resolution"
     },
     {
+      "pattern": "src/common/pdf_render_scale.py",
+      "role": "Shared PDF preflight and scan rendering scale"
+    },
+    {
       "pattern": "src/common/process_tree.py",
       "role": "Owned child-process trees killed as a unit (POSIX session group, Windows Job Object) (#535)"
     },

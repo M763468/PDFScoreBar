@@ -138,6 +138,23 @@ def test_final_output_warns_about_many_thin_systems(tmp_path, staff_height, shou
         assert summary["warnings"] == []
 
 
+def test_final_output_warns_about_number_jump_on_suppressed_first_row(tmp_path):
+    handoff, run = _setup_final_output_fixture(tmp_path)
+    numbering_path = run / "outputs" / "page_001" / "numbering_final.json"
+    numbering = json.loads(numbering_path.read_text())
+    measures = numbering["pages"][0]["systems"][0]["measures"]
+    measures[0]["number"] = 1
+    measures[1]["number"] = 111
+    _write_json(numbering_path, numbering)
+
+    summary = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+    assert summary["warnings"] == [
+        "Page 1: measure numbers jump from 1 to 111 within one system. "
+        "Check the printed multi-measure rest count."
+    ]
+    assert summary["pages"][0]["rendered_row_labels"] == 0
+
+
 def test_materialize_corrected_final_outputs_creates_clean_pdf_and_review_summary(tmp_path):
     handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
 

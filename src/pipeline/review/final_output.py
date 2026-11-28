@@ -234,6 +234,25 @@ def _show_row_label(number: int | str) -> bool:
     return int(number) != 1
 
 
+def _warn_about_number_jump(
+    page_payload: dict[str, Any], page_number: int, warnings: list[str]
+) -> None:
+    for system in page_payload["systems"]:
+        measures = system.get("measures") if isinstance(system, dict) else None
+        if not isinstance(measures, list):
+            continue
+        numbers = [
+            _measure_number(measure) if isinstance(measure, dict) else None for measure in measures
+        ]
+        for previous, current in zip(numbers, numbers[1:]):
+            if previous is not None and current is not None and current - previous >= 100:
+                warnings.append(
+                    f"Page {page_number}: measure numbers jump from {previous} to {current} "
+                    "within one system. Check the printed multi-measure rest count."
+                )
+                return
+
+
 def _row_label_records(
     *,
     page_id: str,
@@ -553,6 +572,7 @@ def _render_final_page_image(
         page_payload=page_payload,
         suppressed_rows=suppressed_rows,
     )
+    _warn_about_number_jump(page_payload, page_number, warnings)
     with Image.open(source_image_path) as image:
         # A highly fragmented page combines an unusually large number of
         # numbered systems with very thin top staves in page-relative units.

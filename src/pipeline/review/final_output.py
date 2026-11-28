@@ -519,20 +519,31 @@ def _draw_row_start_labels(
             # Use the gutter up to the page edge and the space above the staff
             # start. Try each pixel so the coarse grid cannot miss a clear slot.
             above_reach = round(_LABEL_ABOVE_SEARCH_POINTS * pixels_per_point)
-            candidates = (
-                (x, y)
-                for y in range(max(padding, slot_y - above_reach), slot_y + reach + 1)
-                for x in range(padding, min(int(row_left), width - text_w - padding) + 1)
-                if clear(x, y)
-            )
-            found = min(
-                candidates,
-                key=lambda point: (
-                    (point[0] - slot_x) ** 2 + (point[1] - slot_y) ** 2,
-                    abs(point[1] - slot_y),
-                ),
-                default=None,
-            )
+            top = max(padding, slot_y - above_reach)
+            last_x = width - text_w - padding
+
+            def nearest_clear_slot(left: int, right: int, bottom: int) -> tuple[int, int] | None:
+                return min(
+                    (
+                        (x, y)
+                        for y in range(top, bottom + 1)
+                        for x in range(left, min(right, last_x) + 1)
+                        if clear(x, y)
+                    ),
+                    key=lambda point: (
+                        (point[0] - slot_x) ** 2 + (point[1] - slot_y) ** 2,
+                        abs(point[1] - slot_y),
+                    ),
+                    default=None,
+                )
+
+            found = nearest_clear_slot(padding, int(row_left), slot_y + reach)
+            if found is None:
+                # A cropped scan may start at x=0. Check directly above its
+                # opening notes while keeping the same ink clearance.
+                found = nearest_clear_slot(
+                    max(padding, int(row_left) + 1), int(row_left) + above_reach, slot_y
+                )
         if found is None:
             # Never paint over the score to make room for a label.
             raise CorrectedFinalOutputError(

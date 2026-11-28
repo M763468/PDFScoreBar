@@ -451,6 +451,28 @@ def test_row_label_without_clear_space_fails_instead_of_erasing_score_ink():
     assert np.array_equal(np.asarray(source), pixels)
 
 
+def test_row_label_can_use_clear_space_above_a_staff_flush_with_scan_edge():
+    pixels = np.full((600, 600, 3), 255, dtype=np.uint8)
+    for y in range(300, 360, 12):
+        pixels[y : y + 2, :580] = 0
+    pixels[200:300, :36] = 0  # Scan edge and print occupy the old search region.
+    record = {
+        "page_id": "page_001",
+        "row_id": "row_003",
+        "row_start_measure_number": 12,
+        "row_bbox": [0, 300, 580, 350],
+        "top_staff_bbox": [0, 300, 580, 350],
+    }
+
+    output = _draw_row_start_labels(Image.fromarray(pixels), [record], pixels_per_point=2.0)
+
+    x0, y0, x1, y1 = record["label_bbox"]
+    assert x0 >= 38
+    assert y1 <= 296
+    assert (np.asarray(output)[y0:y1, x0:x1] < 255).any()
+    assert (np.asarray(output)[pixels.min(axis=2) == 0] == 0).all()
+
+
 def test_materialize_corrected_final_outputs_writes_no_pdf_without_safe_label_placement(tmp_path):
     handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
     source_image = tmp_path / "original_run" / "review" / "pages" / "page_001" / "source.png"

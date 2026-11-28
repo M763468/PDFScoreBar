@@ -21,7 +21,9 @@ For raster output, the renderer first searches near the 9pt staff-relative slot.
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely
 on white pixels and the clearance from connected print is preserved. It then checks the left
 gutter and above the staff start, with a vertical limit of 45pt upward and 12pt downward from
-the slot. The page bounds and clearance around score ink still apply.
+the slot. If that search is exhausted, it also checks clear space above the opening notes
+within 45pt to the right of the staff start. This covers scans cropped to the leftmost ink.
+The page bounds and clearance around score ink still apply.
 If a displayed label cannot be safely placed, the attempt reports a placement error and
 publishes no new numbered PDF (or layer sidecar).
 

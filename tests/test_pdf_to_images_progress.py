@@ -1,10 +1,12 @@
 from pathlib import Path
 
+import cv2
 import fitz
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src.common.pdf_render_scale import pdf_render_matrix
+from src.measure_numbering.pipeline import StaffExtractor
 from src.pdf_to_images import parse_args, render_pdf_to_memory
 from src.pipeline.engine_input_safety import JobSafetyPolicy, validate_local_pdf
 
@@ -86,3 +88,30 @@ def test_pdf_render_matrix_keeps_nominal_scale_for_other_pages(kind):
         assert pdf_render_matrix(page, 300, normalize_oversized_scans=True) == fitz.Matrix(
             300 / 72, 300 / 72
         )
+
+
+def test_normalized_scan_preserves_five_line_staff_groups(tmp_path):
+    scan = Image.new("L", (1449, 2048), "white")
+    draw = ImageDraw.Draw(scan)
+    staff_tops = range(250, 1800, 200)
+    for top in staff_tops:
+        for y in range(top, top + 5 * 13, 13):
+            draw.line((120, y, 1320, y), fill=0, width=4)
+    pdf_path = tmp_path / "staff_groups.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=scan.width, height=scan.height)
+        pixmap = fitz.Pixmap(fitz.csGRAY, scan.width, scan.height, scan.tobytes(), False)
+        page.insert_image(page.rect, pixmap=pixmap)
+        document.save(pdf_path)
+
+    extractor = StaffExtractor()
+    for normalize, expected_staves in [(False, len(staff_tops) * 5), (True, len(staff_tops))]:
+        _, image = render_pdf_to_memory(
+            pdf_path, dpi=300, pages=[0], normalize_oversized_scans=normalize
+        )[0]
+        # Supply a clean mask to isolate scale sensitivity in downstream grouping.
+        mask = (image[:, :, 0] < 128).astype("uint8") * 255
+        mask_path = tmp_path / f"staff_mask_{normalize}.png"
+        assert cv2.imwrite(str(mask_path), mask)
+        h, w = mask.shape
+        assert len(extractor.extract(mask_path, (w, h))) == expected_staves

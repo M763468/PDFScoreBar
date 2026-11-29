@@ -856,6 +856,7 @@ function updateSelectionMeta() {
   } else if (selectedMeasure) {
     const state = effectiveMmrState(selectedMeasure);
     parts.push(reviewerCopy("ui.measureSelection", {page: displayPageNumber(), system: displayIndex(selectedMeasure.system), measure: displayIndex(selectedMeasure.measure), base: state.pending ? "?" : state.baseSpan, effective: state.pending ? "?" : state.effectiveSpan}));
+    if (state.pending) parts.push(window.ReviewStrings.ui.pendingHint);
   }
   if (selectedBarline) {
     const barlineIndex = barlines.indexOf(selectedBarline);
@@ -1643,6 +1644,9 @@ function commitBarlineChange() {
       saveStatus.textContent = pageConflicts.length
         ? reviewerCopy("ui.barlineAppliedConflicts", {count: pageConflicts.length})
         : reviewerCopy("ui.barlineApplied");
+      if (pageConflicts.length) {
+        document.getElementById("conflictPanel").scrollIntoView({block: "nearest"});
+      }
     })
     .catch(() => {}); // saveCorrectionTypes reports the failure; the layout stays stale
 }
@@ -1670,18 +1674,23 @@ function conflictPageNumber(page) {
   return displayPageNumberFor(pages.find((entry) => String(entry.page) === String(page)), page);
 }
 
+// The affected measures as labelled on the score when known (see conflict_position),
+// otherwise the position the correction was recorded at.
 function conflictLocation(conflict) {
-  const location = conflict.location || {};
-  return reviewerCopy(
-    location.measure === null || location.measure === undefined
-      ? "conflicts.systemLocation"
-      : "conflicts.location",
-    {
-      page: conflict.page_number,
-      system: displayIndex(location.system),
-      measure: displayIndex(location.measure),
-    }
-  );
+  const candidates = conflict.candidates || [];
+  const affected = candidates.length && new Set(candidates.map((entry) => entry.system)).size === 1;
+  const location = affected ? candidates[0] : conflict.location || {};
+  const numbers = affected ? candidates.map((entry) => entry.measure) : [location.measure];
+  const first = Math.min(...numbers);
+  const last = Math.max(...numbers);
+  let key = first === last ? "conflicts.location" : "conflicts.rangeLocation";
+  if (location.measure === null || location.measure === undefined) key = "conflicts.systemLocation";
+  return reviewerCopy(key, {
+    page: conflict.page_number,
+    system: displayIndex(location.system),
+    measure: displayIndex(first),
+    last: displayIndex(last),
+  });
 }
 
 // Other corrections that currently claim a candidate measure and would be replaced.

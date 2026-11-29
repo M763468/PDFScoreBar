@@ -51,15 +51,32 @@ def conflict_summary(conflicts: Sequence[Mapping[str, Any]]) -> str:
         return "Resolve conflicting corrections in the review screen"
     first = conflicts[0]
     where = f"page {first['page_number']}"
-    location = first.get("location") or {}
-    if location.get("system") is not None:
-        where += f", system {location['system'] + 1}"
-    if location.get("measure") is not None:
-        where += f", measure {location['measure'] + 1}"
+    system, start, end = conflict_position(first)
+    if system is not None:
+        where += f", system {system + 1}"
+    if start is not None:
+        where += f", measure {start + 1}" if start == end else f", measures {start + 1}-{end + 1}"
     if first.get("kind") == "movement_boundary":
         where += " (movement boundary)"
     more = f" and {len(conflicts) - 1} more" if len(conflicts) > 1 else ""
     return f"Resolve conflicting corrections in the review screen: {where}{more}"
+
+
+def conflict_position(
+    conflict: Mapping[str, Any],
+) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """Zero-based system and measure range a reviewer should look at.
+
+    The affected measures of the displayed layout when known, matching the labels on the
+    score; otherwise the position the correction was recorded at. The review screen uses the
+    same rule.
+    """
+    candidates = conflict.get("candidates") or []
+    if candidates and len({item["system"] for item in candidates}) == 1:
+        measures = [item["measure"] for item in candidates]
+        return candidates[0]["system"], min(measures), max(measures)
+    location = conflict.get("location") or {}
+    return location.get("system"), location.get("measure"), location.get("measure")
 
 
 def is_anchored(item: Any) -> bool:

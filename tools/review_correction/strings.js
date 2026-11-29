@@ -62,7 +62,8 @@ const reviewEnglish = {
     barlineAppliedConflicts: "Barline change saved. {count} corrections on this page need a decision.",
     conflictSaved: "Decision saved.",
     forceBlockedOnEdited: "\"Count existing interval\" cannot be combined with barline changes on the same page.",
-    pendingRest: "Rest count: read by Preview numbering", pendingStatus: "rest count not read yet",
+    pendingRest: "Rest count ?", pendingStatus: "rest count not read yet",
+    pendingHint: "Rest count not read yet: use Preview numbering, or enter it.",
     previewBlocked: "Cannot preview numbering yet: {count} corrections need a decision.",
     applyBlocked: "Cannot generate the PDF yet: {count} corrections need a decision.",
     movementLayoutNote: "Movement boundary system numbers refer to the layout before your barline changes.",
@@ -81,6 +82,7 @@ const reviewEnglish = {
   conflicts: {
     heading: "Corrections that need a decision", canvas: "Needs decision",
     location: "Page {page} · System {system} · Measure {measure}", systemLocation: "Page {page} · System {system}",
+    rangeLocation: "Page {page} · System {system} · Measures {measure}–{last}",
     recorded: "Recorded: {change}", span: "rest of {span} measures", suppress: "not a multi-measure rest", force: "count this interval as a measure",
     kinds: {
       split: "A barline change split this measure. The correction is not applied to either part.",
@@ -267,7 +269,8 @@ const reviewJapanese = {
     barlineAppliedConflicts: "小節線の変更を保存しました。このページに確認が必要な修正が{count}件あります。",
     conflictSaved: "選択した内容を保存しました。",
     forceBlockedOnEdited: "「区間を小節として数える」は、同じページの小節線の修正と併用できません。",
-    pendingRest: "休符の小節数は番号プレビューで認識", pendingStatus: "休符の小節数は未認識",
+    pendingRest: "休符数 ?", pendingStatus: "休符の小節数は未認識",
+    pendingHint: "休符の小節数は未認識です。番号プレビューで認識するか、数を入力してください。",
     previewBlocked: "番号をプレビューできません。確認が必要な修正が{count}件あります。",
     applyBlocked: "PDFを生成できません。確認が必要な修正が{count}件あります。",
     movementLayoutNote: "楽章境界の段番号は、小節線を修正する前の段の番号です。",
@@ -285,6 +288,7 @@ const reviewJapanese = {
   conflicts: {
     heading: "確認が必要な修正", canvas: "要確認",
     location: "ページ {page}・段 {system}・小節 {measure}", systemLocation: "ページ {page}・段 {system}",
+    rangeLocation: "ページ {page}・段 {system}・小節 {measure}〜{last}",
     recorded: "記録した内容：{change}", span: "休符の小節数 {span}", suppress: "複数小節休符として扱わない", force: "この区間を小節として数える",
     kinds: {
       split: "小節線の修正でこの小節が分かれました。どちらにも自動では適用していません。",

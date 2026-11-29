@@ -106,7 +106,7 @@ def test_split_measure_is_a_conflict_and_is_applied_to_neither_part():
     assert conflict["location"] == {"system": 0, "measure": 1}
     assert [item["measure"] for item in conflict["candidates"]] == [1, 2]
     assert str(CorrectionConflictError(result["conflicts"])) == (
-        "Resolve conflicting corrections in the review screen: page 6, system 1, measure 2"
+        "Resolve conflicting corrections in the review screen: page 6, system 1, measures 2-3"
     )
 
 
@@ -117,6 +117,19 @@ def test_split_with_a_narrow_second_part_is_still_a_conflict():
 
     assert result["overrides"] == []
     assert result["conflicts"][0]["kind"] == "split"
+
+
+def test_conflicts_name_the_measures_as_labelled_on_the_corrected_layout():
+    # A split before it moved the later measures: report the joined box by its new number.
+    corrected = _payload((100, [(0, 48), (52, 98), (102, 398)]))
+    result = _resolve(corrected, [_rest(2, measure=1)])
+
+    assert result["conflicts"][0]["location"] == {"system": 0, "measure": 1}
+    assert str(CorrectionConflictError(result["conflicts"])).endswith("page 6, system 1, measure 3")
+    nowhere = _resolve(corrected, [_rest(2, measure=9)])
+    assert str(CorrectionConflictError(nowhere["conflicts"])).endswith(
+        "page 6, system 1, measure 10"
+    )
 
 
 def test_unaffected_measures_follow_their_new_positions():
@@ -443,7 +456,7 @@ def test_added_barline_splits_the_box_and_the_new_box_takes_the_rest_count(job):
     preview = preview_numbering(handoff)
     assert preview["status"] == "blocked" and preview["conflicts"] == view["conflicts"]
     assert find_correction_conflicts(handoff) == view["conflicts"]
-    with pytest.raises(CorrectionConflictError, match="page 1, system 1, measure 2"):
+    with pytest.raises(CorrectionConflictError, match="page 1, system 1, measures 2-3"):
         apply_corrections_and_rerun(handoff, run_id="blocked", output_root=package.root / "runs")
     assert not list((package.root / "runs").rglob("*_score_numbered.pdf"))
 

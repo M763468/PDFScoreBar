@@ -1570,6 +1570,8 @@ function applyLayout(view) {
     : null;
 }
 
+window.reviewUndecidedCount = () => knownConflicts.length;
+
 function setPageConflicts(page, conflicts) {
   knownConflicts = knownConflicts
     .filter((conflict) => String(conflict.page) !== String(page))
@@ -1817,6 +1819,7 @@ function renderConflicts() {
       elsewhere.set(String(conflict.page), (elsewhere.get(String(conflict.page)) || []).concat([conflict]));
     });
   panel.hidden = !here.length && !elsewhere.size;
+  window.reviewApplyResult?.refresh();
   here.forEach((conflict) => list.appendChild(conflictCard(conflict)));
   elsewhere.forEach((conflicts, page) => {
     const index = pages.findIndex((entry) => String(entry.page) === page);

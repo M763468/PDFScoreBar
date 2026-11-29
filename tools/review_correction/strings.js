@@ -113,7 +113,7 @@ const reviewEnglish = {
     stale: "The previous corrected PDF does not include the current corrections.",
     current: "The corrected PDF includes the recorded corrections.",
     ready: "Recorded corrections are ready to apply.",
-    blocked: "some corrections need a decision.",
+    blocked: "{count} corrections need a decision before generating the PDF.",
     failure: "Corrected PDF needs attention", requestFailed: "Generation request failed",
   },
   state: {
@@ -317,7 +317,7 @@ const reviewJapanese = {
     pending: "修正済みPDFを生成する前に、編集内容を保存してください。",
     stale: "前回の修正済みPDFには現在の修正が反映されていません。",
     current: "修正済みPDFには記録済みの修正が反映されています。",
-    ready: "記録済みの修正を適用できます。", blocked: "確認が必要な修正があります。", failure: "修正済みPDFの確認が必要です。",
+    ready: "記録済みの修正を適用できます。", blocked: "確認が必要な修正が{count}件あります。判断してから PDF を生成してください。", failure: "修正済みPDFの確認が必要です。",
     requestFailed: "生成リクエストに失敗しました。",
   },
   state: {

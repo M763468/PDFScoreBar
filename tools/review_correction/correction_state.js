@@ -181,6 +181,9 @@
       : last ? strings.current : strings.ready;
     const failure = (state.states || []).find(entry => entry.error);
     if (failure) status.textContent = `${strings.failure}: ${failure.error}`;
+    // Listed decisions come first: a stored earlier failure must not hide them.
+    const undecided = window.reviewUndecidedCount?.() || 0;
+    if (!running && !pending && undecided) status.textContent = strings.blocked.replace("{count}", undecided);
     if (running && !timer) timer = setInterval(() => window.reviewCorrectionState.refresh().catch(() => {}), 1000);
     if (!running && timer) { clearInterval(timer); timer = null; }
   }
@@ -196,7 +199,6 @@
       await window.reviewCorrectionState.refresh();
       if (body.status === "blocked") {
         // Nothing was started: the listed corrections need a decision first.
-        status.textContent = `${copy().failure}: ${copy().blocked}`;
         window.dispatchEvent(new CustomEvent("review-correction-conflicts",
           {detail: {conflicts: body.conflicts}}));
       }

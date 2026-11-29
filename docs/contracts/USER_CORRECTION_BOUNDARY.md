@@ -17,13 +17,20 @@ stays in each attempt's `corrected/final/` directory.
 Both PDF outputs omit row-start number 1, including after a movement reset. Pickup number
 0 and subsequent row-start numbers are eligible for display. The final summary and annotated
 PDF sidecar list intentionally suppressed row IDs separately from drawn labels.
-Initial and corrected raster PDFs use a 9pt reference font through a 1032pt page long edge
-(rounded JIS B4). Above that size, multiply the font and placement distances by the page long
-edge divided by 1032pt. Oversized scans often declare large PDF pages for the same score layout.
-This rule preserves the label's proportion to that layout. Use the visible page size from the
-handoff and convert to rendered pixels using the image width divided by the page width in points.
-The page geometry, label anchors and raster coordinates retain their existing meanings. The
-font is uniform within a page. Raster rounding and the existing eight-pixel minimum still apply.
+Initial and corrected raster PDFs derive one label scale for the score from its unchanged
+source page images. They look for repeated, evenly spaced five-line runs in overlapping
+horizontal strips. A page needs at least three distinct staves supported across strips.
+Convert the observed spacing to PDF points using recorded visible page geometry. At least
+60% of the staves on an eligible page and 60% of the handoff pages must agree within 15%
+of their respective medians. The score-wide median then sets a font of 9pt per 5pt of
+staff spacing, calibrated against a normally rendered Prokofiev viola part. Staff boxes,
+manual corrections and individual divisi voices do not set the font.
+
+When agreement is insufficient, including legacy handoffs lacking the required page
+geometry, use 9pt through a 1032pt long edge (rounded JIS B4). On larger pages, multiply
+by the long edge divided by 1032pt. Both methods scale the text, staff gap, ink padding,
+search distances and isolated-dot area consistently. Geometry and raster coordinates
+keep their existing meanings. Raster rounding and the eight-pixel minimum still apply.
 
 The renderer first searches near the staff-relative slot. If small isolated
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely

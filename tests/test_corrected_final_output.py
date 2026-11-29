@@ -4,11 +4,12 @@ from pathlib import Path
 import fitz
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src.pipeline.review.final_output import (
     CorrectedFinalOutputError,
     _draw_row_start_labels,
+    _page_staff_spacing,
     materialize_corrected_final_outputs,
 )
 
@@ -389,6 +390,75 @@ def test_label_size_and_gap_follow_page_layout_and_raster_resolution(
     assert label["label_bbox"][2:] == [staff[0] - 2 * raster_scale, staff[1] - 2 * raster_scale]
     with fitz.open(summary["final_pdf"]) as pdf:
         assert (pdf[0].rect.width, pdf[0].rect.height) == tuple(page_points)
+
+
+@pytest.mark.parametrize("resolution", [1, 2])
+def test_staff_spacing_uses_repeated_staff_lines_across_wide_margins(resolution):
+    image = Image.new("RGB", (800 * resolution, 600 * resolution), "white")
+    draw = ImageDraw.Draw(image)
+    # The first staff is a differently sized cue. It does not set the result.
+    for top, gap in [(50, 6), (150, 10), (260, 10), (370, 10), (480, 10)]:
+        for line in range(5):
+            y = (top + gap * line) * resolution
+            draw.line((200 * resolution, y, 560 * resolution, y), fill="black")
+    assert _page_staff_spacing(image) == 10 * resolution
+
+
+def test_final_pdf_uses_one_source_staff_scale_despite_bbox_and_page_outliers(tmp_path):
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    base = handoff["pages"][0]
+    pages = []
+    for number, gap in enumerate([5, 5, 9], 1):
+        page_id = f"page_{number:03d}"
+        image_path = handoff_path.parent / f"{page_id}.png"
+        image = Image.new("RGB", (300, 400), "white")
+        draw = ImageDraw.Draw(image)
+        for top in (60, 170, 280):
+            for line in range(5):
+                draw.line((90, top + gap * line, 275, top + gap * line), fill="black")
+        image.save(image_path)
+        pages.append(
+            {
+                **base,
+                "page_id": page_id,
+                "page_size_points": [300, 400],
+                "source_image": image_path.name,
+            }
+        )
+        staff = [90, 170, 275, 204 + number * 5]
+        _write_json(
+            corrected_run / "outputs" / page_id / "numbering_final.json",
+            {
+                "pages": [
+                    {
+                        "systems": [
+                            {
+                                "staves": [{"bbox": staff}],
+                                "measures": [{"number": 7, "bbox": staff}],
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+    _write_json(handoff_path, {**handoff, "pages": pages})
+
+    result = materialize_corrected_final_outputs(
+        handoff_path=handoff_path, corrected_run_dir=corrected_run
+    )
+
+    assert result["label_staff_spacing_points"] == 5
+    assert [page["row_labels"][0]["label_font_size"] for page in result["pages"]] == [9, 9, 9]
+
+
+def test_staff_spacing_is_unavailable_with_disagreeing_staves():
+    image = Image.new("L", (700, 600), "white")
+    draw = ImageDraw.Draw(image)
+    for top, gap in [(50, 5), (150, 5), (260, 10), (390, 10)]:
+        for line in range(5):
+            draw.line((100, top + gap * line, 600, top + gap * line), fill="black")
+    assert _page_staff_spacing(image) is None
 
 
 def test_materialize_corrected_final_outputs_rejects_absolute_package_paths(tmp_path):

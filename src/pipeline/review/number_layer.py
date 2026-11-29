@@ -20,6 +20,7 @@ import numpy as np
 from PIL import Image
 
 from src.pipeline.review.final_output import (
+    LABEL_MIN_FONT_POINTS,
     STAFF_LINE_WINDOW_FRACTIONS,
     _first_page_payload,
     _physical_page_size,
@@ -35,7 +36,7 @@ ZOOM = 2
 WHITE_FLOOR = 250
 MARKER = "issue441.experimental.row_numbers.v1"
 FONT_POINTS = 9.0
-MIN_FONT_POINTS = 8.0
+MIN_FONT_POINTS = LABEL_MIN_FONT_POINTS
 STAFF_LINE_CLEARANCE_POINTS = 1.0
 
 
@@ -84,11 +85,8 @@ def records_from_run(handoff, run):
         result.append(
             {
                 "source_pixels": size,
-                # Same basis as the raster PDF, within this layer's legibility floor.
-                "font_points": max(
-                    MIN_FONT_POINTS,
-                    round(FONT_POINTS * label_scale_for_page(spacing, page_size), 1),
-                ),
+                # Same size as the raster PDF.
+                "font_points": round(FONT_POINTS * label_scale_for_page(spacing, page_size), 1),
                 "rows": _row_label_records(
                     page_id=page["page_id"],
                     page_number=page["page_number"],

@@ -525,11 +525,13 @@ def test_score_staff_spacing_basis_is_shared_by_raster_and_number_layer(
     assert {record["font_points"] for record in records_from_run(handoff, run)} == {font_points}
 
 
-def test_number_layer_keeps_its_legibility_floor_for_small_staves(tmp_path):
+def test_small_staves_keep_one_legibility_floor_in_every_output(tmp_path):
     handoff, run = _staff_pages_fixture(tmp_path, [3, 3])
-    materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+    result = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
 
-    assert score_staff_spacing_points(handoff) == 3
+    # Proportional sizing alone would give 9 * 3 / 5.25 = 5.1pt (1 raster px per point).
+    assert result["label_size_basis"] == "printed_staff_spacing"
+    assert {page["row_labels"][0]["label_font_size"] for page in result["pages"]} == {8}
     assert {record["font_points"] for record in records_from_run(handoff, run)} == {8}
 
 

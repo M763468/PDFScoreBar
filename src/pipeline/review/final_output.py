@@ -28,6 +28,8 @@ _LABEL_FONT_POINTS = 9.0
 # Median printed staff spacing of the normally rendered parts used for calibration
 # (4.9-5.65pt over six works), so a typical part keeps the established 9pt (#562).
 _LABEL_REFERENCE_STAFF_SPACE_POINTS = 5.25
+# Small-staved full scores would otherwise get labels too small to read comfortably.
+LABEL_MIN_FONT_POINTS = 8.0
 _LABEL_REFERENCE_LONG_EDGE_POINTS = 1032.0  # JIS B4 (364 mm), rounded up
 _LABEL_GAP_POINTS = 1.75
 _LABEL_SEARCH_POINTS = 12.0
@@ -439,7 +441,10 @@ def label_scale_for_page(
 ) -> float:
     """Multiplier of the 9pt label and of every distance used to place it."""
     if score_staff_spacing is not None:
-        return score_staff_spacing / _LABEL_REFERENCE_STAFF_SPACE_POINTS
+        return max(
+            LABEL_MIN_FONT_POINTS / _LABEL_FONT_POINTS,
+            score_staff_spacing / _LABEL_REFERENCE_STAFF_SPACE_POINTS,
+        )
     # Fallback: follow the page layout, never below the established 9pt.
     return max(1.0, max(page_size_points) / _LABEL_REFERENCE_LONG_EDGE_POINTS)
 

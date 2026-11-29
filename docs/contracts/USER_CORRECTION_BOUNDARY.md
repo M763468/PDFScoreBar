@@ -28,7 +28,9 @@ page geometry. A page without a value (cover, text, blank or strongly skewed sca
 vote. The score value is the median of the page values when at least half of the handoff
 pages yield one and 60% of those agree within 15% of their median.
 The font is 9pt per 5.25pt of staff spacing, the median spacing of the normally rendered
-parts used for calibration, so a typical part keeps a 9pt label.
+parts used for calibration, so a typical part keeps a 9pt label. Every numbered output has
+an 8pt minimum: scores with staff spacing below about 4.7pt, such as small full scores,
+get 8pt labels instead of proportionally smaller ones.
 
 When agreement is insufficient, including legacy handoffs lacking the required page
 geometry, the fallback is 9pt through a 1032pt long edge (rounded JIS B4); larger pages
@@ -36,9 +38,7 @@ multiply by the long edge divided by 1032pt. The final summary records the basis
 `label_size_basis` (`printed_staff_spacing` or `page_long_edge`) and
 `label_staff_spacing_points`. Both bases scale the text, staff gap, ink padding, search
 distances and isolated-dot area consistently. Geometry and raster coordinates keep their
-existing meanings. Raster rounding and the eight-pixel minimum still apply. The
-annotated-resume layer uses the same size with its own 8pt minimum, so on scores with staff
-spacing below about 4.7pt its labels are larger than the raster labels.
+existing meanings. Raster rounding and the eight-pixel minimum still apply.
 
 The renderer first searches near the staff-relative slot. If small isolated
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely

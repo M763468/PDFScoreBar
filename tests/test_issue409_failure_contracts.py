@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import sys
@@ -511,3 +512,189 @@ def test_probe_mask_modes_preserve_valid_and_optional_behavior(
         assert np.any(observed[0])
     else:
         assert not np.any(observed[0])
+
+
+PRIVATE_INPUT_NAME = "Private Recital.pdf"
+PRIVATE_DETAIL = "private-exception-detail"
+
+
+def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, job_id="failed-job"):
+    """Run one job that fails at ``fail_at`` with a path-bearing exception message."""
+    inputs = root / "inputs"
+    inputs.mkdir(parents=True, exist_ok=True)
+    if invalid_pdf:
+        (inputs / PRIVATE_INPUT_NAME).write_bytes(b"not a PDF")
+    else:
+        with fitz.open() as doc:
+            doc.new_page(width=100, height=100)
+            doc.save(inputs / PRIVATE_INPUT_NAME)
+    config = root / "base.yaml"
+    config.write_text("inputs:\n  pdf_to_images:\n    dpi: 72\n")
+
+    def fail():
+        detail = f"{PRIVATE_DETAIL}: {inputs / PRIVATE_INPUT_NAME}"
+        if isinstance(error, type):
+            raise error(detail)
+        raise error
+
+    def runner(_config, *, run_id, output_root, telemetry_recorder, **_kwargs):
+        run = Path(output_root) / run_id
+        run.mkdir(parents=True)
+        with telemetry_recorder.stage("measure_construction"):
+            pass
+        if fail_at == "pipeline_between_stages":
+            fail()
+        with telemetry_recorder.stage("measure_number_recognition"):
+            if fail_at == "pipeline":
+                fail()
+        return run
+
+    def review(*, review_root, **_kwargs):
+        if fail_at == "review":
+            fail()
+        review_root.mkdir(parents=True)
+        (review_root / "manual_correction_input.json").write_text("{}")
+
+    executor = PipelineJobExecutor(
+        input_root=inputs,
+        artifact_root=root / "artifacts",
+        base_config_path=config,
+        source_commit="test",
+        job_id_factory=lambda: job_id,
+        pipeline_runner=runner,
+        review_materializer=review,
+        final_materializer=lambda **_kwargs: fail(),
+    )
+    events = []
+    result = executor(
+        JobRequest(
+            input={"kind": "local_path", "reference": PRIVATE_INPUT_NAME},
+            output_profile=OutputProfile.FINAL,
+        ),
+        on_progress=events.append,
+    )
+    assert result.status is JobStatus.FAILED
+    return result, events, root / "artifacts" / job_id
+
+
+@pytest.mark.parametrize(
+    ("fail_at", "stage", "progress_stage_id"),
+    [
+        ("pipeline", "pipeline", "measure_number_recognition"),
+        ("pipeline_between_stages", "pipeline", None),
+        ("review", "review_materialization", None),
+        ("final", "artifact_materialization", "artifact_materialization"),
+    ],
+)
+def test_failed_job_keeps_path_free_failure_record(tmp_path, fail_at, stage, progress_stage_id):
+    result, _events, package = _recorded_failure(tmp_path, fail_at=fail_at)
+
+    assert {path.name for path in package.iterdir()} == {"failure_record.json"}
+    text = (package / "failure_record.json").read_text(encoding="utf-8")
+    assert json.loads(text) == {
+        "job_id": "failed-job",
+        "stage": stage,
+        "progress_stage_id": progress_stage_id,
+        "exception_type": "RuntimeError",
+        "failure_category": "internal",
+        "failure_code": "internal_error",
+        "summary": result.failure.public_message,
+    }
+    for private in (str(tmp_path), "Private", PRIVATE_DETAIL, "Traceback"):
+        assert private not in text
+
+
+def test_preflight_rejection_keeps_path_free_failure_record(tmp_path):
+    result, _events, package = _recorded_failure(tmp_path, fail_at="preflight", invalid_pdf=True)
+
+    text = (package / "failure_record.json").read_text(encoding="utf-8")
+    record = json.loads(text)
+    assert record["stage"] == "input_validation" and record["progress_stage_id"] is None
+    assert record["exception_type"] == "InputSafetyError"
+    assert record["failure_code"] == result.failure.code == "input_pdf_invalid"
+    assert record["summary"] == result.failure.public_message
+    assert str(tmp_path) not in text and "Private" not in text
+
+
+@pytest.mark.parametrize(
+    ("broken_step", "invalid_pdf"),
+    [
+        # A started attempt already has its job folder, so only preflight can fail mkdir.
+        ("mkdir", True),
+        ("write", True),
+        ("write", False),
+        ("replace", True),
+        ("replace", False),
+    ],
+)
+def test_unwritable_failure_record_keeps_result_and_cleanup(
+    tmp_path, monkeypatch, broken_step, invalid_pdf
+):
+    options = {"fail_at": "pipeline", "invalid_pdf": invalid_pdf}
+    expected, expected_events, expected_package = _recorded_failure(tmp_path / "ok", **options)
+    assert (expected_package / "failure_record.json").is_file()
+    broken_package = tmp_path / "broken/artifacts/failed-job"
+    temporary = broken_package / ".failure_record.json.tmp"
+    attempted = []
+
+    def disk_full():
+        attempted.append(broken_step)
+        raise OSError(errno.ENOSPC, "synthetic disk full")
+
+    original_mkdir, original_write, original_replace = Path.mkdir, Path.write_text, Path.replace
+
+    def mkdir(path, *args, **kwargs):
+        if path == broken_package:
+            disk_full()
+        return original_mkdir(path, *args, **kwargs)
+
+    def write_text(path, data, *args, **kwargs):
+        if path == temporary:
+            original_write(path, data[:5], *args, **kwargs)
+            disk_full()
+        return original_write(path, data, *args, **kwargs)
+
+    def replace(path, target):
+        if path == temporary:
+            disk_full()
+        return original_replace(path, target)
+
+    name, fake = {
+        "mkdir": ("mkdir", mkdir),
+        "write": ("write_text", write_text),
+        "replace": ("replace", replace),
+    }[broken_step]
+    monkeypatch.setattr(Path, name, fake)
+    result, events, package = _recorded_failure(tmp_path / "broken", **options)
+
+    assert attempted == [broken_step] and package == broken_package
+    actual, reference = result.to_dict(), expected.to_dict()
+    actual.pop("resources"), reference.pop("resources")
+    assert actual == reference
+    assert [(e.kind, e.stage_id) for e in events] == [(e.kind, e.stage_id) for e in expected_events]
+    # A preflight rejection never had a job folder, so none may be left behind. A
+    # started attempt keeps its (now empty) folder exactly as before.
+    if invalid_pdf:
+        assert not package.exists()
+    else:
+        assert not list(package.iterdir())
+
+
+def test_disk_full_job_writes_no_failure_record(tmp_path):
+    result, _events, package = _recorded_failure(
+        tmp_path, fail_at="pipeline", error=OSError(errno.ENOSPC, "synthetic disk full")
+    )
+
+    assert result.failure.code == "disk_capacity_exhausted"
+    assert not list(package.iterdir())
+
+
+def test_failure_record_is_not_written_through_job_folder_symlink(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (tmp_path / "artifacts").mkdir()
+    (tmp_path / "artifacts/failed-job").symlink_to(outside, target_is_directory=True)
+
+    _recorded_failure(tmp_path, fail_at="preflight", invalid_pdf=True)
+
+    assert not list(outside.iterdir())

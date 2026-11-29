@@ -859,6 +859,7 @@
       "tests/test_issue532_empty_page_contract.py",
       "tests/test_issue535_portable_launcher.py",
       "tests/test_issue535_windows_native_support.py",
+      "tests/test_issue562_resume_render_limits.py",
       "tests/test_job_lifecycle.py",
       "tests/test_manual_correction_handoff.py",
       "tests/test_manual_correction_materializer.py",

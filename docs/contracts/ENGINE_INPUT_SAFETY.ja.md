@@ -1,10 +1,10 @@
 # エンジンの信頼できないPDFに対する安全性契約
 
-<!-- translation: {"original":"ENGINE_INPUT_SAFETY.md","source":{"sha256":"4a9e69a6d99a57fdb54dfb3fac63e03a93191dd5829d801ed3314761b018bcc6"},"state":"reviewed"} -->
+<!-- translation: {"original":"ENGINE_INPUT_SAFETY.md","source":{"sha256":"b417977b25f0a9c716b36079e5c34cb3618addef832ee7579d2d5a932731ff53"},"state":"reviewed"} -->
 
 [English / 原文](ENGINE_INPUT_SAFETY.md)（英語正本）
 
-翻訳元: same PR / SHA-256 `4a9e69a6d99a57fdb54dfb3fac63e03a93191dd5829d801ed3314761b018bcc6`。状態: `reviewed`。全文の意味・制約・例外を原文と照合し、日本語の可読性も確認済み。
+翻訳元: same PR / SHA-256 `b417977b25f0a9c716b36079e5c34cb3618addef832ee7579d2d5a932731ff53`。状態: `reviewed`。全文の意味・制約・例外を原文と照合し、日本語の可読性も確認済み。
 
 本書は、バージョン付きエンジン境界を通して1つの信頼できないPDFを処理するための、規範となるIssue #338の安全性契約である。
 

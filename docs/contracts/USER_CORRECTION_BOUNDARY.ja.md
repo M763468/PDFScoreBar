@@ -1,10 +1,10 @@
 # 利用者の補正と GT ツールの境界
 
-<!-- translation: {"original":"USER_CORRECTION_BOUNDARY.md","source":{"sha256":"1f1b6d8aa156852662105f6fe4ff16a56f922cafed36dae22a8572981c14c9cb"},"state":"reviewed"} -->
+<!-- translation: {"original":"USER_CORRECTION_BOUNDARY.md","source":{"sha256":"c63e3ff6292407fbf81c109ad1cb89c83cf37a8aeea182b46cc670d5bd92051a"},"state":"reviewed"} -->
 
 [English / 原文](USER_CORRECTION_BOUNDARY.md)（英語正本）
 
-翻訳元: same PR / SHA-256 `1f1b6d8aa156852662105f6fe4ff16a56f922cafed36dae22a8572981c14c9cb`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
+翻訳元: same PR / SHA-256 `c63e3ff6292407fbf81c109ad1cb89c83cf37a8aeea182b46cc670d5bd92051a`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
 
 この開発者向けリファレンスは、利用者向け補正ツールと GT ツールの責務と永続化の境界を説明します。通常の利用者操作は[ユーザーガイド](../USER_GUIDE.ja.md)を参照してください。
 

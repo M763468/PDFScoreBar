@@ -93,6 +93,16 @@ per-page render matrix used by `get_pixmap()`. They bound output amplification,
 but they cannot prove that a pathological PDF has cheap parsing/rendering
 complexity.
 
+Annotated-PDF resume and its numbering layer render at fixed scales: up to 144 DPI over
+the whole MediaBox, and each annotation alone at 72 DPI over its own rectangle. Scan
+normalization and CropBox-based preflight do not bound those sizes. Before the first such
+render, resume and numbering therefore apply the default per-page width, height and pixel
+limits to every MediaBox at 144 DPI and every annotation rectangle at 72 DPI, and to the
+review-raster scale before it is used. A page beyond them (more than 6,000 pt on a side or
+16,000,000 square points) can be numbered by a job but is rejected for annotated resume.
+This check uses the default policy, applies per page without a document total, and does not
+bound the decoded size of embedded images.
+
 ## 4. PDF preflight contract
 
 `validate_local_pdf()` performs the reusable preflight.

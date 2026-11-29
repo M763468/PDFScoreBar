@@ -266,6 +266,9 @@ it does not create a portable archive of all recognition artifacts.
 Currently supported resume inputs contain all original pages in order, have zero rotation
 and unchanged MediaBoxes/background image bytes, and use native Ink, Circle, Square,
 Stamp, FreeText or Highlight annotations. CropBox changes are supported.
+Pages whose MediaBox exceeds 6,000 pt on a side or 16,000,000 square points, and
+annotations larger than 12,000 pt on a side or 64,000,000 square points, are rejected
+before rendering.
 An annotation-only MobileSheets re-export of a numbered PDF can also be resumed
 from the review that generated it, while its successful PDF and `.layer.json` remain
 available. The application verifies the complete page content, owned numbering streams,

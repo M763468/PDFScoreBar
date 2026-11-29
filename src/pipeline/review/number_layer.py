@@ -19,6 +19,7 @@ import fitz
 import numpy as np
 from PIL import Image
 
+from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
 from src.pipeline.review.final_output import (
     LABEL_MIN_FONT_POINTS,
     STAFF_LINE_WINDOW_FRACTIONS,
@@ -42,6 +43,40 @@ STAFF_LINE_CLEARANCE_POINTS = 1.0
 
 class NumberLayerValidationError(ValueError):
     """A saved candidate failed validation and must not be published."""
+
+
+class RenderLimitError(ValueError):
+    """A fixed-resolution render would exceed the per-page input limits."""
+
+
+def require_render_within_limits(rect, zoom, *, subject):
+    """Reject, from metadata alone, a render larger than one engine input page may be."""
+    policy = DEFAULT_JOB_SAFETY_POLICY
+    width, height = rect.width * zoom, rect.height * zoom
+    if not (
+        math.isfinite(width)
+        and math.isfinite(height)
+        and width <= policy.max_render_width_px
+        and height <= policy.max_render_height_px
+        and math.ceil(width) * math.ceil(height) <= policy.max_render_pixels_per_page
+    ):
+        raise RenderLimitError(f"{subject} is too large for annotated resume")
+
+
+def require_renderable_document(doc):
+    """Check every fixed-resolution render of resume and numbering before the first one.
+
+    Pages are drawn at up to ZOOM over the whole MediaBox, which the engine's scan
+    normalization and CropBox-based preflight do not bound. Annotations are drawn
+    alone at 72 DPI over their own rectangle, which may exceed the page.
+    """
+    for page in doc:
+        number = page.number + 1
+        require_render_within_limits(page.mediabox, ZOOM, subject=f"PDF page {number}")
+        for note in page.annots() or []:
+            require_render_within_limits(
+                note.rect, 1, subject=f"An annotation on PDF page {number}"
+            )
 
 
 def sha(path):
@@ -318,6 +353,8 @@ def write_number_layer(
         },
     }
     with fitz.open(input_pdf) as doc, fitz.open(original_pdf) as source:
+        require_renderable_document(doc)
+        require_renderable_document(source)
         if old:
             remove_owned_layer(doc, old)
         if len(doc) != len(source) or len(doc) != len(numbering):
@@ -486,6 +523,8 @@ def strip_returned_layer(input_pdf, trusted_pdf, trusted_sidecar, original_pdf, 
     ):
         if not (len(incoming) == len(trusted) == len(original) == len(layer["pages"])):
             raise NumberLayerValidationError("Returned PDF page count changed")
+        for document in (incoming, trusted, original):
+            require_renderable_document(document)
         for index, page in enumerate(incoming):
             reference = trusted[index]
             saved = layer["pages"][index]

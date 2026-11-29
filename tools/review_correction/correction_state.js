@@ -82,7 +82,8 @@
       try {
         const result = await originalSave(type, page, captured);
         recordedDrafts.set(draftKey(page, type), JSON.stringify(captured));
-        window.dispatchEvent(new CustomEvent("review-corrections-recorded", {detail: {}}));
+        window.dispatchEvent(new CustomEvent("review-corrections-recorded",
+          {detail: {page, type, items: captured}}));
         return result;
       }
       finally { await refresh(); }
@@ -191,7 +192,14 @@
       await window.reviewCorrectionState.ready();
       const response = await fetch("/api/apply", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
       if (!response.ok) throw new Error(`${copy().requestFailed} (${response.status})`);
+      const body = await response.json();
       await window.reviewCorrectionState.refresh();
+      if (body.status === "blocked") {
+        // Nothing was started: the listed corrections need a decision first.
+        status.textContent = `${copy().failure}: ${copy().blocked}`;
+        window.dispatchEvent(new CustomEvent("review-correction-conflicts",
+          {detail: {conflicts: body.conflicts}}));
+      }
     } catch (error) {
       status.textContent = `${copy().failure}: ${error.message}`;
       apply.disabled = false;

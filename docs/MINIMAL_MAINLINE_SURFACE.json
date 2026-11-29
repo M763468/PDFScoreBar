@@ -385,6 +385,10 @@
       "role": "correction/final-output materialization used by the engine boundary"
     },
     {
+      "pattern": "src/pipeline/review/correction_targets.py",
+      "role": "which corrected measure each saved correction targets; consumed by authoritative apply, numbering preview and the review layout"
+    },
+    {
       "pattern": "src/pipeline/review/final_output.py",
       "role": "correction/final-output materialization used by the engine boundary"
     },
@@ -860,6 +864,7 @@
       "tests/test_issue535_portable_launcher.py",
       "tests/test_issue535_windows_native_support.py",
       "tests/test_issue562_resume_render_limits.py",
+      "tests/test_issue564_correction_targets.py",
       "tests/test_job_lifecycle.py",
       "tests/test_manual_correction_handoff.py",
       "tests/test_manual_correction_materializer.py",

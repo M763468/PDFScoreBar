@@ -145,6 +145,12 @@ def apply_mmr_measure_span_corrections(
         op = item.get("op")
         if op not in {"suppress", "set_measure_span"}:
             continue
+        if "target" in item:
+            # #564: a corrected-structure target is not a (page, system, measure) key.
+            # Failing here keeps a consumer without that structure from dropping it.
+            raise ValueError(
+                "This correction targets a corrected measure; apply it from the review package"
+            )
         try:
             key = (int(item["page"]), int(item["system"]), int(item["measure"]))
         except (KeyError, ValueError, TypeError) as exc:

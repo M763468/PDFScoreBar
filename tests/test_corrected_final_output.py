@@ -350,6 +350,47 @@ def test_materialize_corrected_final_outputs_uses_page_uniform_label_size(tmp_pa
     assert len({label["label_font_size"] for label in row_labels}) == 1
 
 
+@pytest.mark.parametrize(
+    ("page_points", "raster_scale", "expected_font"),
+    [([730, 1032], 1, 9), ([1460, 2064], 1, 9), ([1460, 2064], 2, 18)],
+)
+def test_label_size_and_gap_follow_page_layout_and_raster_resolution(
+    tmp_path, page_points, raster_scale, expected_font
+):
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    page = handoff["pages"][0]
+    page["page_size_points"] = page_points
+    _write_json(handoff_path, handoff)
+    source = handoff_path.parent / page["source_image"]
+    Image.new("RGB", (730 * raster_scale, 1032 * raster_scale), "white").save(source)
+    numbering = corrected_run / "outputs" / "page_001" / "numbering_final.json"
+    staff = [100 * raster_scale, 100 * raster_scale, 500 * raster_scale, 160 * raster_scale]
+    _write_json(
+        numbering,
+        {
+            "pages": [
+                {
+                    "systems": [
+                        {"staves": [{"bbox": staff}], "measures": [{"number": 7, "bbox": staff}]}
+                    ]
+                }
+            ]
+        },
+    )
+
+    summary = materialize_corrected_final_outputs(
+        handoff_path=handoff_path, corrected_run_dir=corrected_run
+    )
+
+    label = summary["pages"][0]["row_labels"][0]
+    assert label["label_font_size"] == expected_font
+    assert label["placement"] == "primary_left_gutter"
+    assert label["label_bbox"][2:] == [staff[0] - 2 * raster_scale, staff[1] - 2 * raster_scale]
+    with fitz.open(summary["final_pdf"]) as pdf:
+        assert (pdf[0].rect.width, pdf[0].rect.height) == tuple(page_points)
+
+
 def test_materialize_corrected_final_outputs_rejects_absolute_package_paths(tmp_path):
     handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
     payload = json.loads(handoff_path.read_text(encoding="utf-8"))

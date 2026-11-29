@@ -25,6 +25,7 @@ _LABEL_FONT_CANDIDATES = (
     "Arial.ttf",
 )
 _LABEL_FONT_POINTS = 9.0
+_LABEL_REFERENCE_LONG_EDGE_POINTS = 1032.0  # JIS B4 (364 mm), rounded up
 _LABEL_GAP_POINTS = 1.75
 _LABEL_SEARCH_POINTS = 12.0
 _LABEL_ABOVE_SEARCH_POINTS = 45.0
@@ -413,19 +414,24 @@ def _substantial_ink(dark: np.ndarray, *, max_dot_area: int) -> np.ndarray:
 
 
 def _draw_row_start_labels(
-    image: Image.Image, records: list[dict[str, Any]], *, pixels_per_point: float
+    image: Image.Image,
+    records: list[dict[str, Any]],
+    *,
+    pixels_per_point: float,
+    label_scale: float = 1.0,
 ) -> Image.Image:
     output = image.convert("RGB").copy()
     draw = ImageDraw.Draw(output)
     width, height = output.size
-    # Physical size is fixed for the whole document, independent of staff bboxes.
-    font_size = max(8, round(_LABEL_FONT_POINTS * pixels_per_point))
+    label_pixels_per_point = pixels_per_point * label_scale
+    font_points = _LABEL_FONT_POINTS * label_scale
+    font_size = max(8, round(font_points * pixels_per_point))
     font = _load_label_font(font_size)
     dark = np.asarray(output).min(axis=2) < _LABEL_DARK_THRESHOLD
-    gap = max(1, round(_LABEL_GAP_POINTS * pixels_per_point))
-    padding = max(1, round(0.75 * pixels_per_point))
-    step = max(1, round(pixels_per_point))
-    reach = round(_LABEL_SEARCH_POINTS * pixels_per_point)
+    gap = max(1, round(_LABEL_GAP_POINTS * label_pixels_per_point))
+    padding = max(1, round(0.75 * label_pixels_per_point))
+    step = max(1, round(label_pixels_per_point))
+    reach = round(_LABEL_SEARCH_POINTS * label_pixels_per_point)
 
     for record in records:
         if not _show_row_label(record["row_start_measure_number"]):
@@ -482,7 +488,7 @@ def _draw_row_start_labels(
             bottom = max(top, min(height, slot_y + reach + text_h + padding))
             substantial = _substantial_ink(
                 dark[top:bottom, left:right],
-                max_dot_area=max(1, round(0.36 * pixels_per_point**2)),
+                max_dot_area=max(1, round(0.36 * label_pixels_per_point**2)),
             )
             white = (np.asarray(output.crop((left, top, right, bottom))) == 255).all(axis=2)
             glyph = Image.new("L", (text_w, text_h))
@@ -518,7 +524,7 @@ def _draw_row_start_labels(
         if found is None:
             # Use the gutter up to the page edge and the space above the staff
             # start. Try each pixel so the coarse grid cannot miss a clear slot.
-            above_reach = round(_LABEL_ABOVE_SEARCH_POINTS * pixels_per_point)
+            above_reach = round(_LABEL_ABOVE_SEARCH_POINTS * label_pixels_per_point)
             top = max(padding, slot_y - above_reach)
             last_x = width - text_w - padding
 
@@ -547,7 +553,7 @@ def _draw_row_start_labels(
         if found is None:
             # Never paint over the score to make room for a label.
             raise CorrectedFinalOutputError(
-                f"{record['page_id']}: no safe {_LABEL_FONT_POINTS:g}pt placement for row-start "
+                f"{record['page_id']}: no safe {font_points:.3g}pt placement for row-start "
                 f"label {text} ({record['row_id']}) near staff top {anchor_y:.0f}px "
                 "(local, left gutter and above-staff search exhausted; PDF not published)"
             )
@@ -571,7 +577,7 @@ def _render_final_page_image(
     numbering_path: Path,
     page_id: str,
     page_number: int,
-    page_width_points: float,
+    page_size_points: tuple[float, float],
     warnings: list[str],
     suppressed_rows: list[str] | None = None,
 ) -> tuple[Image.Image, list[dict[str, Any]]]:
@@ -597,8 +603,14 @@ def _render_final_page_image(
                     "staves. Staff detection may have split the five-line staves. "
                     "Check the measure numbers against the score."
                 )
+        # Use the page's layout scale for oversized pages. The shared handoff
+        # geometry keeps this independent of DPI and changes to detected staves.
+        label_scale = max(1.0, max(page_size_points) / _LABEL_REFERENCE_LONG_EDGE_POINTS)
         rendered = _draw_row_start_labels(
-            image, records, pixels_per_point=image.width / page_width_points
+            image,
+            records,
+            pixels_per_point=image.width / page_size_points[0],
+            label_scale=label_scale,
         )
     return rendered, records
 
@@ -708,7 +720,7 @@ def materialize_corrected_final_outputs(
                 numbering_path=corrected_numbering,
                 page_id=page_id,
                 page_number=page_number,
-                page_width_points=page_size_points[0],
+                page_size_points=page_size_points,
                 warnings=warnings,
                 suppressed_rows=suppressed_rows,
             )

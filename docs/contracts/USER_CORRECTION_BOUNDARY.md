@@ -17,12 +17,20 @@ stays in each attempt's `corrected/final/` directory.
 Both PDF outputs omit row-start number 1, including after a movement reset. Pickup number
 0 and subsequent row-start numbers are eligible for display. The final summary and annotated
 PDF sidecar list intentionally suppressed row IDs separately from drawn labels.
-For raster output, the renderer first searches near the 9pt staff-relative slot. If small isolated
+Initial and corrected raster PDFs use a 9pt reference font through a 1032pt page long edge
+(rounded JIS B4). Above that size, multiply the font and placement distances by the page long
+edge divided by 1032pt. Oversized scans often declare large PDF pages for the same score layout.
+This rule preserves the label's proportion to that layout. Use the visible page size from the
+handoff and convert to rendered pixels using the image width divided by the page width in points.
+The page geometry, label anchors and raster coordinates retain their existing meanings. The
+font is uniform within a page. Raster rounding and the existing eight-pixel minimum still apply.
+
+The renderer first searches near the staff-relative slot. If small isolated
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely
 on white pixels and the clearance from connected print is preserved. It then checks the left
-gutter and above the staff start, with a vertical limit of 45pt upward and 12pt downward from
-the slot. If that search is exhausted, it also checks clear space above the opening notes
-within 45pt to the right of the staff start. This covers scans cropped to the leftmost ink.
+gutter and above the staff start, with reference distances of 45pt upward and 12pt downward
+from the slot. If that search is exhausted, it also checks clear space above the opening notes
+within 45 reference points to the right of the staff start. This covers scans cropped to the leftmost ink.
 The page bounds and clearance around score ink still apply.
 If a displayed label cannot be safely placed, the attempt reports a placement error and
 publishes no new numbered PDF (or layer sidecar).

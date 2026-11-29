@@ -10,7 +10,12 @@ import uuid
 import fitz
 from PIL import Image
 
-from src.pipeline.review.number_layer import strip_returned_layer
+from src.pipeline.review.number_layer import (
+    RenderLimitError,
+    require_render_within_limits,
+    require_renderable_document,
+    strip_returned_layer,
+)
 from tools.review_correction.history import (
     digest,
     encoded,
@@ -43,6 +48,8 @@ def validate_pdf(source, candidate):
             raise ValueError("PDF page count does not match the saved source")
         if annotated.embfile_count():
             raise ValueError("Embedded files are not supported in resume PDFs")
+        require_renderable_document(original)
+        require_renderable_document(annotated)
         for clean, page in zip(original, annotated):
             if (
                 clean.mediabox != page.mediabox
@@ -127,6 +134,9 @@ def trusted_numbered_results(package):
 def prepare_pdf(package, uploaded, original, output):
     try:
         validate_pdf(original, uploaded)
+    except RenderLimitError:
+        # Not a correspondence failure: removing a numbering layer cannot help.
+        raise
     except ValueError as original_error:
         for trusted, sidecar in trusted_numbered_results(package):
             try:
@@ -185,6 +195,9 @@ def create_session(package, checkpoint, pdf_bytes, *, session_root=None, ownersh
                 page.set_cropbox(page.mediabox)
                 try:
                     scale = size[0] / page.mediabox.width
+                    require_render_within_limits(
+                        page.mediabox, scale, subject=f"PDF page {page.number + 1}"
+                    )
                     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
                     image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                     if abs(size[0] / size[1] - page.mediabox.width / page.mediabox.height) > 0.001:

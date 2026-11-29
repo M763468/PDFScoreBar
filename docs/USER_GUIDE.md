@@ -256,8 +256,8 @@ The panel's **PDF generation history** records successful, failed and interrupte
 attempts; a later success does not remove an earlier failure.
 
 The resumed canvas shows the uploaded annotations. PDF generation recalculates numbering
-from the retained recognition artifacts and adds uniformly sized 9 pt row numbers near
-the staff. It preserves the annotated PDF's CropBoxes, original annotations and background.
+from the retained recognition artifacts and adds row numbers near the staff, sized from the
+printed staff spacing like the other numbered outputs (at least 8 pt). It preserves the annotated PDF's CropBoxes, original annotations and background.
 If there is no safe placement, generation reports an error; it does not erase handwriting.
 Keep the review package, its `history/`, `resumed_sessions/`, retained source artifacts,
 and generated `.layer.json` files together. History checks external retained dependencies;
@@ -266,6 +266,9 @@ it does not create a portable archive of all recognition artifacts.
 Currently supported resume inputs contain all original pages in order, have zero rotation
 and unchanged MediaBoxes/background image bytes, and use native Ink, Circle, Square,
 Stamp, FreeText or Highlight annotations. CropBox changes are supported.
+Pages whose MediaBox exceeds 6,000 pt on a side or 16,000,000 square points, and
+annotations larger than 12,000 pt on a side or 64,000,000 square points, are rejected
+before rendering.
 An annotation-only MobileSheets re-export of a numbered PDF can also be resumed
 from the review that generated it, while its successful PDF and `.layer.json` remain
 available. The application verifies the complete page content, owned numbering streams,

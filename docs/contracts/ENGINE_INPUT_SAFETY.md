@@ -88,10 +88,20 @@ them fits every machine. A deployment may lower them without changing the v1
 wire schema. Raising them is an operational/security decision and does not
 remove the future public-service worker requirements below.
 
-The page/pixel limits are calculated from PyMuPDF page geometry and the actual
-requested render DPI before `get_pixmap()`. They bound output amplification,
+The page/pixel limits are calculated from PyMuPDF page geometry and the same
+per-page render matrix used by `get_pixmap()`. They bound output amplification,
 but they cannot prove that a pathological PDF has cheap parsing/rendering
 complexity.
+
+Annotated-PDF resume and its numbering layer render at fixed scales: up to 144 DPI over
+the whole MediaBox, and each annotation alone at 72 DPI over its own rectangle. Scan
+normalization and CropBox-based preflight do not bound those sizes. Before the first such
+render, resume and numbering therefore apply the default per-page width, height and pixel
+limits to every MediaBox at 144 DPI and every annotation rectangle at 72 DPI, and to the
+review-raster scale before it is used. A page beyond them (more than 6,000 pt on a side or
+16,000,000 square points) can be numbered by a job but is rejected for annotated resume.
+This check uses the default policy, applies per page without a document total, and does not
+bound the decoded size of embedded images.
 
 ## 4. PDF preflight contract
 
@@ -154,13 +164,22 @@ Before rendering page content, preflight validates:
 - raw requested-page entry count before deduplication;
 - selected page count;
 - selected page indices;
-- predicted width and height at the requested DPI;
+- predicted width and height at the effective page render scale;
 - pixels for every selected page;
 - total predicted pixels across the selected page set.
 
 The validated metadata contains source basename, SHA-256, byte size, page
-count, selected pages, render DPI, dimensions/pixel counts, and total render
+count, selected pages, nominal render DPI, dimensions/pixel counts, and total render
 pixels. It intentionally omits the worker's absolute local path.
+
+The one-job executor normalizes an oversized page when it contains a single
+bitmap covering at least 95% of each page dimension and the nominal render
+would upscale both bitmap axes by more than 2×. It renders directly at a
+3508-pixel long edge, approximately A4 at 300 DPI. This policy applies before
+budget checks and preserves the source page dimensions in PDF points. To
+reproduce fixed-DPI output, set `inputs.pdf_to_images.normalize_oversized_scans:
+false` in the executor's base configuration. Direct pipeline configurations
+can opt in with the same key. Explicit target dimensions take precedence there.
 
 Embedded object/image dimensions inside a PDF are not treated as a sufficient
 security metric: vector content, compressed streams, and other PDF structures

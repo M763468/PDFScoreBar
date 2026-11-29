@@ -10,6 +10,7 @@ import os
 import re
 import unicodedata
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 import fitz
@@ -24,6 +25,12 @@ _LABEL_FONT_CANDIDATES = (
     "Arial.ttf",
 )
 _LABEL_FONT_POINTS = 9.0
+# Median printed staff spacing of the normally rendered parts used for calibration
+# (4.9-5.65pt over six works), so a typical part keeps the established 9pt (#562).
+_LABEL_REFERENCE_STAFF_SPACE_POINTS = 5.25
+# Small-staved full scores would otherwise get labels too small to read comfortably.
+LABEL_MIN_FONT_POINTS = 8.0
+_LABEL_REFERENCE_LONG_EDGE_POINTS = 1032.0  # JIS B4 (364 mm), rounded up
 _LABEL_GAP_POINTS = 1.75
 _LABEL_SEARCH_POINTS = 12.0
 _LABEL_ABOVE_SEARCH_POINTS = 45.0
@@ -233,6 +240,25 @@ def _show_row_label(number: int | str) -> bool:
     return int(number) != 1
 
 
+def _warn_about_number_jump(
+    page_payload: dict[str, Any], page_number: int, warnings: list[str]
+) -> None:
+    for system in page_payload["systems"]:
+        measures = system.get("measures") if isinstance(system, dict) else None
+        if not isinstance(measures, list):
+            continue
+        numbers = [
+            _measure_number(measure) if isinstance(measure, dict) else None for measure in measures
+        ]
+        for previous, current in zip(numbers, numbers[1:]):
+            if previous is not None and current is not None and current - previous >= 100:
+                warnings.append(
+                    f"Page {page_number}: measure numbers jump from {previous} to {current} "
+                    "within one system. Check the printed multi-measure rest count."
+                )
+                return
+
+
 def _row_label_records(
     *,
     page_id: str,
@@ -309,21 +335,118 @@ def _row_label_records(
     return records
 
 
+def _staff_line_centers(coverage: np.ndarray) -> np.ndarray:
+    edges = np.flatnonzero(np.diff(np.r_[False, coverage >= STAFF_LINE_COVERAGE, False]))
+    return (edges[::2] + edges[1::2] - 1) / 2
+
+
+def _even_staff_gaps(lines: np.ndarray) -> bool:
+    gaps = np.diff(lines)
+    return bool(gaps.min() >= 2 and gaps.max() <= gaps.min() * 1.25)
+
+
 def first_five_line_run(coverage: np.ndarray) -> tuple[float, float] | None:
     """Return first and last row of the first evenly spaced five-line run."""
-    groups: list[list[int]] = []
-    for row in np.flatnonzero(coverage >= STAFF_LINE_COVERAGE):
-        if groups and row - groups[-1][-1] <= 1:
-            groups[-1].append(int(row))
-        else:
-            groups.append([int(row)])
-    lines = [float(np.mean(group)) for group in groups]
+    lines = _staff_line_centers(coverage)
     for index in range(len(lines) - 4):
         run = lines[index : index + 5]
-        gaps = np.diff(run)
-        if gaps.min() >= 2 and gaps.max() <= gaps.min() * 1.25:
-            return run[0], run[-1]
+        if _even_staff_gaps(run):
+            return float(run[0]), float(run[-1])
     return None
+
+
+def _agreed_staff_spacing(samples: list[float], population: int) -> float | None:
+    if not samples:
+        return None
+    center = median(samples)
+    inliers = [value for value in samples if abs(value / center - 1) <= 0.15]
+    return median(inliers) if len(inliers) >= 0.6 * population else None
+
+
+def _page_staff_spacing(image: Image.Image) -> float | None:
+    """Estimate printed staff spacing in pixels using repeated line runs across the page."""
+    dark = np.asarray(image.convert("L")) < _LABEL_DARK_THRESHOLD
+    height, width = dark.shape
+    if width < 12:
+        return None
+    votes: list[tuple[float, float]] = []
+    # Use overlapping strips to tolerate wide margins and moderate scan skew.
+    for strip in range(11):
+        left, right = width * strip // 12, width * (strip + 2) // 12
+        lines = _staff_line_centers(dark[:, left:right].mean(axis=1))
+        index = 0
+        while index + 5 <= len(lines):
+            run = lines[index : index + 5]
+            spacing = float((run[-1] - run[0]) / 4)
+            if spacing <= height * 0.025 and _even_staff_gaps(run):
+                votes.append((float(run[2]), spacing))
+                index += 5
+            else:
+                index += 1
+
+    # Count one vote per vertical staff location. Require support across strips
+    # so one isolated five-line pattern cannot set the document's typography.
+    staves: list[list[tuple[float, float]]] = []
+    for y, spacing in sorted(votes):
+        if staves:
+            first_y, first_spacing = staves[-1][0]
+            if y - first_y < 1.5 * min(spacing, first_spacing):
+                staves[-1].append((y, spacing))
+                continue
+        staves.append([(y, spacing)])
+    samples = [median(spacing for _, spacing in staff) for staff in staves if len(staff) >= 2]
+    if len(samples) < 3:
+        return None
+    return _agreed_staff_spacing(samples, len(samples))
+
+
+def _score_staff_spacing(page_spacings: list[float], page_count: int) -> float | None:
+    """Agree on one printed staff spacing in points for a whole score.
+
+    Covers, text and blank pages yield no estimate and do not vote against the
+    music pages, but at least half of the pages must supply one.
+    """
+    if 2 * len(page_spacings) < page_count:
+        return None
+    return _agreed_staff_spacing(page_spacings, len(page_spacings))
+
+
+def score_staff_spacing_points(handoff_path: str | Path) -> float | None:
+    """Estimate printed staff spacing from the unchanged source images of a handoff.
+
+    The initial PDF and every regeneration read the same images, so they agree.
+    Pages without recorded PDF geometry cannot vote on the physical scale.
+    """
+    handoff_path = Path(handoff_path).resolve()
+    pages = _load_json_object(handoff_path, description="manual correction handoff")["pages"]
+    spacings = []
+    for page in pages:
+        if page.get("page_size_points") is None:
+            continue
+        source_image = _resolve_package_path(
+            handoff_path.parent,
+            page.get("source_image"),
+            description=f"{page.get('page_id')}.source_image",
+        )
+        with Image.open(source_image) as image:
+            height_points = _physical_page_size(page, image, [])[1]
+            spacing = _page_staff_spacing(image)
+            if spacing is not None:
+                spacings.append(spacing * height_points / image.height)
+    return _score_staff_spacing(spacings, len(pages))
+
+
+def label_scale_for_page(
+    score_staff_spacing: float | None, page_size_points: tuple[float, float]
+) -> float:
+    """Multiplier of the 9pt label and of every distance used to place it."""
+    if score_staff_spacing is not None:
+        return max(
+            LABEL_MIN_FONT_POINTS / _LABEL_FONT_POINTS,
+            score_staff_spacing / _LABEL_REFERENCE_STAFF_SPACE_POINTS,
+        )
+    # Fallback: follow the page layout, never below the established 9pt.
+    return max(1.0, max(page_size_points) / _LABEL_REFERENCE_LONG_EDGE_POINTS)
 
 
 def _top_staff_line_y(dark: np.ndarray, staff: list[float]) -> float | None:
@@ -393,19 +516,24 @@ def _substantial_ink(dark: np.ndarray, *, max_dot_area: int) -> np.ndarray:
 
 
 def _draw_row_start_labels(
-    image: Image.Image, records: list[dict[str, Any]], *, pixels_per_point: float
+    image: Image.Image,
+    records: list[dict[str, Any]],
+    *,
+    pixels_per_point: float,
+    label_scale: float = 1.0,
 ) -> Image.Image:
     output = image.convert("RGB").copy()
     draw = ImageDraw.Draw(output)
     width, height = output.size
-    # Physical size is fixed for the whole document, independent of staff bboxes.
-    font_size = max(8, round(_LABEL_FONT_POINTS * pixels_per_point))
+    label_pixels_per_point = pixels_per_point * label_scale
+    font_points = _LABEL_FONT_POINTS * label_scale
+    font_size = max(8, round(font_points * pixels_per_point))
     font = _load_label_font(font_size)
     dark = np.asarray(output).min(axis=2) < _LABEL_DARK_THRESHOLD
-    gap = max(1, round(_LABEL_GAP_POINTS * pixels_per_point))
-    padding = max(1, round(0.75 * pixels_per_point))
-    step = max(1, round(pixels_per_point))
-    reach = round(_LABEL_SEARCH_POINTS * pixels_per_point)
+    gap = max(1, round(_LABEL_GAP_POINTS * label_pixels_per_point))
+    padding = max(1, round(0.75 * label_pixels_per_point))
+    step = max(1, round(label_pixels_per_point))
+    reach = round(_LABEL_SEARCH_POINTS * label_pixels_per_point)
 
     for record in records:
         if not _show_row_label(record["row_start_measure_number"]):
@@ -462,7 +590,7 @@ def _draw_row_start_labels(
             bottom = max(top, min(height, slot_y + reach + text_h + padding))
             substantial = _substantial_ink(
                 dark[top:bottom, left:right],
-                max_dot_area=max(1, round(0.36 * pixels_per_point**2)),
+                max_dot_area=max(1, round(0.36 * label_pixels_per_point**2)),
             )
             white = (np.asarray(output.crop((left, top, right, bottom))) == 255).all(axis=2)
             glyph = Image.new("L", (text_w, text_h))
@@ -498,25 +626,36 @@ def _draw_row_start_labels(
         if found is None:
             # Use the gutter up to the page edge and the space above the staff
             # start. Try each pixel so the coarse grid cannot miss a clear slot.
-            above_reach = round(_LABEL_ABOVE_SEARCH_POINTS * pixels_per_point)
-            candidates = (
-                (x, y)
-                for y in range(max(padding, slot_y - above_reach), slot_y + reach + 1)
-                for x in range(padding, min(int(row_left), width - text_w - padding) + 1)
-                if clear(x, y)
-            )
-            found = min(
-                candidates,
-                key=lambda point: (
-                    (point[0] - slot_x) ** 2 + (point[1] - slot_y) ** 2,
-                    abs(point[1] - slot_y),
-                ),
-                default=None,
-            )
+            above_reach = round(_LABEL_ABOVE_SEARCH_POINTS * label_pixels_per_point)
+            top = max(padding, slot_y - above_reach)
+            last_x = width - text_w - padding
+
+            def nearest_clear_slot(left: int, right: int, bottom: int) -> tuple[int, int] | None:
+                return min(
+                    (
+                        (x, y)
+                        for y in range(top, bottom + 1)
+                        for x in range(left, min(right, last_x) + 1)
+                        if clear(x, y)
+                    ),
+                    key=lambda point: (
+                        (point[0] - slot_x) ** 2 + (point[1] - slot_y) ** 2,
+                        abs(point[1] - slot_y),
+                    ),
+                    default=None,
+                )
+
+            found = nearest_clear_slot(padding, int(row_left), slot_y + reach)
+            if found is None:
+                # A cropped scan may start at x=0. Check directly above its
+                # opening notes while keeping the same ink clearance.
+                found = nearest_clear_slot(
+                    max(padding, int(row_left) + 1), int(row_left) + above_reach, slot_y
+                )
         if found is None:
             # Never paint over the score to make room for a label.
             raise CorrectedFinalOutputError(
-                f"{record['page_id']}: no safe {_LABEL_FONT_POINTS:g}pt placement for row-start "
+                f"{record['page_id']}: no safe {font_points:.3g}pt placement for row-start "
                 f"label {text} ({record['row_id']}) near staff top {anchor_y:.0f}px "
                 "(local, left gutter and above-staff search exhausted; PDF not published)"
             )
@@ -540,8 +679,10 @@ def _render_final_page_image(
     numbering_path: Path,
     page_id: str,
     page_number: int,
-    page_width_points: float,
+    page_size_points: tuple[float, float],
+    warnings: list[str],
     suppressed_rows: list[str] | None = None,
+    score_staff_spacing_points: float | None = None,
 ) -> tuple[Image.Image, list[dict[str, Any]]]:
     numbering_payload = _load_json_object(numbering_path, description=f"{page_id}.numbering_final")
     page_payload = _first_page_payload(numbering_payload, numbering_path)
@@ -551,9 +692,26 @@ def _render_final_page_image(
         page_payload=page_payload,
         suppressed_rows=suppressed_rows,
     )
+    _warn_about_number_jump(page_payload, page_number, warnings)
     with Image.open(source_image_path) as image:
+        # A highly fragmented page combines an unusually large number of
+        # numbered systems with very thin top staves in page-relative units.
+        if len(records) >= 32:
+            staff_heights = [
+                record["top_staff_bbox"][3] - record["top_staff_bbox"][1] for record in records
+            ]
+            if median(staff_heights) < image.height * 0.01:
+                warnings.append(
+                    f"Page {page_number}: detected {len(records)} systems with unusually thin "
+                    "staves. Staff detection may have split the five-line staves. "
+                    "Check the measure numbers against the score."
+                )
+        label_scale = label_scale_for_page(score_staff_spacing_points, page_size_points)
         rendered = _draw_row_start_labels(
-            image, records, pixels_per_point=image.width / page_width_points
+            image,
+            records,
+            pixels_per_point=image.width / page_size_points[0],
+            label_scale=label_scale,
         )
     return rendered, records
 
@@ -628,43 +786,59 @@ def materialize_corrected_final_outputs(
     page_summaries: list[dict[str, Any]] = []
     warnings: list[str] = []
 
-    try:
-        for index, page in enumerate(pages):
-            if not isinstance(page, dict):
-                raise CorrectedFinalOutputError(f"pages[{index}] must be a JSON object")
-            page_id = page.get("page_id")
-            if not isinstance(page_id, str) or not page_id:
-                raise CorrectedFinalOutputError(f"pages[{index}].page_id is required")
-            page_number_raw = page.get("source_page_number", page.get("page_number", index + 1))
-            try:
-                page_number = int(page_number_raw)
-            except (TypeError, ValueError) as exc:
-                raise CorrectedFinalOutputError(
-                    f"{page_id}: page_number must be an integer"
-                ) from exc
+    prepared_pages = []
+    for index, page in enumerate(pages):
+        if not isinstance(page, dict):
+            raise CorrectedFinalOutputError(f"pages[{index}] must be a JSON object")
+        page_id = page.get("page_id")
+        if not isinstance(page_id, str) or not page_id:
+            raise CorrectedFinalOutputError(f"pages[{index}].page_id is required")
+        page_number_raw = page.get("source_page_number", page.get("page_number", index + 1))
+        try:
+            page_number = int(page_number_raw)
+        except (TypeError, ValueError) as exc:
+            raise CorrectedFinalOutputError(f"{page_id}: page_number must be an integer") from exc
 
-            source_image = _resolve_package_path(
-                package_root,
-                page.get("source_image"),
-                description=f"{page_id}.source_image",
+        source_image = _resolve_package_path(
+            package_root,
+            page.get("source_image"),
+            description=f"{page_id}.source_image",
+        )
+        corrected_numbering = corrected_run_dir / "outputs" / page_id / "numbering_final.json"
+        if not corrected_numbering.exists():
+            raise CorrectedFinalOutputError(
+                f"{page_id}: corrected numbering_final.json does not exist: {corrected_numbering}"
             )
-            corrected_numbering = corrected_run_dir / "outputs" / page_id / "numbering_final.json"
-            if not corrected_numbering.exists():
-                raise CorrectedFinalOutputError(
-                    f"{page_id}: corrected numbering_final.json does not exist: "
-                    f"{corrected_numbering}"
-                )
 
-            with Image.open(source_image) as probe:
-                page_size_points = _physical_page_size(page, probe, warnings)
+        with Image.open(source_image) as probe:
+            page_size_points = _physical_page_size(page, probe, warnings)
+        prepared_pages.append(
+            (page_id, page_number, source_image, corrected_numbering, page_size_points)
+        )
+    score_staff_spacing = score_staff_spacing_points(handoff_path)
+    if score_staff_spacing is None:
+        logging.getLogger(__name__).info(
+            "No consistent printed staff spacing; label size follows page dimensions"
+        )
+
+    try:
+        for (
+            page_id,
+            page_number,
+            source_image,
+            corrected_numbering,
+            page_size_points,
+        ) in prepared_pages:
             suppressed_rows: list[str] = []
             rendered, row_records = _render_final_page_image(
                 source_image_path=source_image,
                 numbering_path=corrected_numbering,
                 page_id=page_id,
                 page_number=page_number,
-                page_width_points=page_size_points[0],
+                page_size_points=page_size_points,
+                warnings=warnings,
                 suppressed_rows=suppressed_rows,
+                score_staff_spacing_points=score_staff_spacing,
             )
             if not row_records and not suppressed_rows:
                 warnings.append(f"{page_id}: no row-start labels were rendered")
@@ -712,6 +886,10 @@ def materialize_corrected_final_outputs(
         "final_dir_contract": "final contains the final score-numbered PDF only for this slice",
         "rendering_contract": "row_start_measure_number_labels_from_corrected_final_numbering",
         "page_count": len(page_summaries),
+        "label_staff_spacing_points": score_staff_spacing,
+        "label_size_basis": (
+            "page_long_edge" if score_staff_spacing is None else "printed_staff_spacing"
+        ),
         "pages": page_summaries,
         "warnings": warnings,
     }

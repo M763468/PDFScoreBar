@@ -431,6 +431,7 @@ def validate_local_pdf(
     allowed_root: Path | None,
     requested_pages: Sequence[int] | None = None,
     render_dpi: float = 300.0,
+    normalize_oversized_scans: bool = False,
     policy: JobSafetyPolicy = DEFAULT_JOB_SAFETY_POLICY,
 ) -> ValidatedPdfMetadata:
     """Parse metadata and reject unsafe work before page rendering/inference."""
@@ -455,6 +456,8 @@ def validate_local_pdf(
     try:
         import fitz
 
+        from src.common.pdf_render_scale import pdf_render_matrix
+
         with fitz.open(stream=payload, filetype="pdf") as document:
             if document.needs_pass:
                 raise _error(
@@ -478,11 +481,14 @@ def validate_local_pdf(
                     debug={"page_count": page_count, "limit": policy.max_document_pages},
                 )
             selected = _selected_pages(requested_pages, page_count=page_count, policy=policy)
-            matrix = fitz.Matrix(dpi / 72.0, dpi / 72.0)
             pages: list[ValidatedPageMetadata] = []
             total_pixels = 0
             for page_number in selected:
-                render_box = (document.load_page(page_number - 1).rect * matrix).irect
+                page = document.load_page(page_number - 1)
+                matrix = pdf_render_matrix(
+                    page, dpi, normalize_oversized_scans=normalize_oversized_scans
+                )
+                render_box = (page.rect * matrix).irect
                 width, height = int(render_box.width), int(render_box.height)
                 if width <= 0 or height <= 0:
                     raise _error(

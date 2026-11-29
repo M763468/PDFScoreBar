@@ -17,11 +17,36 @@ stays in each attempt's `corrected/final/` directory.
 Both PDF outputs omit row-start number 1, including after a movement reset. Pickup number
 0 and subsequent row-start numbers are eligible for display. The final summary and annotated
 PDF sidecar list intentionally suppressed row IDs separately from drawn labels.
-For raster output, the renderer first searches near the 9pt staff-relative slot. If small isolated
+Every numbered PDF (the initial raster, the corrected raster and the annotated-resume
+number layer) derives one label scale for the score from its unchanged source page images.
+Printed staff spacing is measured by looking for repeated, evenly spaced five-line runs in
+overlapping horizontal strips; detected staff boxes, `unit_size` from the staff mask,
+manual corrections and individual divisi voices do not set the font. A page yields a value
+when at least three distinct staves are supported across strips and 60% of them agree
+within 15% of their median. Spacing is converted to PDF points using the recorded visible
+page geometry. A page without a value (cover, text, blank or strongly skewed scan) does not
+vote. The score value is the median of the page values when at least half of the handoff
+pages yield one and 60% of those agree within 15% of their median.
+The font is 9pt per 5.25pt of staff spacing, the median spacing of the normally rendered
+parts used for calibration, so a typical part keeps a 9pt label. Every numbered output has
+an 8pt minimum: scores with staff spacing below about 4.7pt, such as small full scores,
+get 8pt labels instead of proportionally smaller ones.
+
+When agreement is insufficient, including legacy handoffs lacking the required page
+geometry, the fallback is 9pt through a 1032pt long edge (rounded JIS B4); larger pages
+multiply by the long edge divided by 1032pt. The final summary records the basis in
+`label_size_basis` (`printed_staff_spacing` or `page_long_edge`) and
+`label_staff_spacing_points`. Both bases scale the text, staff gap, ink padding, search
+distances and isolated-dot area consistently. Geometry and raster coordinates keep their
+existing meanings. Raster rounding and the eight-pixel minimum still apply.
+
+The renderer first searches near the staff-relative slot. If small isolated
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely
 on white pixels and the clearance from connected print is preserved. It then checks the left
-gutter and above the staff start, with a vertical limit of 45pt upward and 12pt downward from
-the slot. The page bounds and clearance around score ink still apply.
+gutter and above the staff start, with reference distances of 45pt upward and 12pt downward
+from the slot. If that search is exhausted, it also checks clear space above the opening notes
+within 45 reference points to the right of the staff start. This covers scans cropped to the leftmost ink.
+The page bounds and clearance around score ink still apply.
 If a displayed label cannot be safely placed, the attempt reports a placement error and
 publishes no new numbered PDF (or layer sidecar).
 

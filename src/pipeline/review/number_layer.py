@@ -19,24 +19,64 @@ import fitz
 import numpy as np
 from PIL import Image
 
+from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
 from src.pipeline.review.final_output import (
+    LABEL_MIN_FONT_POINTS,
     STAFF_LINE_WINDOW_FRACTIONS,
     _first_page_payload,
+    _physical_page_size,
     _resolve_package_path,
     _row_label_records,
     _show_row_label,
     first_five_line_run,
+    label_scale_for_page,
+    score_staff_spacing_points,
 )
 
 ZOOM = 2
 WHITE_FLOOR = 250
 MARKER = "issue441.experimental.row_numbers.v1"
 FONT_POINTS = 9.0
+MIN_FONT_POINTS = LABEL_MIN_FONT_POINTS
 STAFF_LINE_CLEARANCE_POINTS = 1.0
 
 
 class NumberLayerValidationError(ValueError):
     """A saved candidate failed validation and must not be published."""
+
+
+class RenderLimitError(ValueError):
+    """A fixed-resolution render would exceed the per-page input limits."""
+
+
+def require_render_within_limits(rect, zoom, *, subject):
+    """Reject, from metadata alone, a render larger than one engine input page may be."""
+    policy = DEFAULT_JOB_SAFETY_POLICY
+    width, height = rect.width * zoom, rect.height * zoom
+    if not (
+        math.isfinite(width)
+        and math.isfinite(height)
+        and width <= policy.max_render_width_px
+        and height <= policy.max_render_height_px
+        and math.ceil(width) * math.ceil(height) <= policy.max_render_pixels_per_page
+    ):
+        raise RenderLimitError(f"{subject} is too large for annotated resume")
+
+
+def require_renderable_document(doc):
+    """Check every fixed-resolution render of resume and numbering before the first one.
+
+    Pages are drawn at up to ZOOM over the whole MediaBox, which the engine's scan
+    normalization and CropBox-based preflight do not bound. Annotations are drawn
+    alone at 72 DPI over their own rectangle, which may exceed the page.
+    """
+    for page in doc:
+        number = page.number + 1
+        require_render_within_limits(page.mediabox, ZOOM, subject=f"PDF page {number}")
+        for note in page.annots() or []:
+            require_render_within_limits(
+                note.rect, 1, subject=f"An annotation on PDF page {number}"
+            )
 
 
 def sha(path):
@@ -64,6 +104,7 @@ def note_signature(doc, page):
 
 def records_from_run(handoff, run):
     data = json.loads(Path(handoff).read_text())
+    spacing = score_staff_spacing_points(handoff)
     result = []
     for page in data["pages"]:
         numbering = Path(run) / "outputs" / page["page_id"] / "numbering_final.json"
@@ -74,10 +115,13 @@ def records_from_run(handoff, run):
         )
         with Image.open(source_image) as image:
             size = image.size
+            page_size = _physical_page_size(page, image, [])
         suppressed_rows: list[str] = []
         result.append(
             {
                 "source_pixels": size,
+                # Same size as the raster PDF.
+                "font_points": round(FONT_POINTS * label_scale_for_page(spacing, page_size), 1),
                 "rows": _row_label_records(
                     page_id=page["page_id"],
                     page_number=page["page_number"],
@@ -152,7 +196,10 @@ def find_placement(
     page, pixels, text, staff, previous_top, occupied, font_points=FONT_POINTS, slot_clearance=0.0
 ):
     unit = staff.height
-    gap = max(0.75, min(1.5, unit * 0.025))
+    # For labels above 9pt, bound the gap at the 9pt size and scale it back up, so a
+    # magnified score keeps the same relative placement. Smaller labels are unchanged.
+    clearance_scale = max(1.0, font_points / FONT_POINTS)
+    gap = max(0.75, min(1.5, unit * 0.025 / clearance_scale)) * clearance_scale
     note_boxes = [a.rect for a in page.annots() or []]
     ink = digit_ink_bounds(text, font_points)
     width, height = ink.width, ink.height
@@ -284,8 +331,9 @@ def write_number_layer(
     sidecar = output.with_suffix(".layer.json")
     if output.exists() or output.is_symlink() or sidecar.exists() or sidecar.is_symlink():
         raise FileExistsError(output)
-    if not math.isfinite(font_points) or font_points < 8:
-        raise ValueError("Document-wide font size must be finite and at least 8pt")
+    page_fonts = [page.get("font_points", font_points) for page in numbering]
+    if not all(math.isfinite(size) and size >= MIN_FONT_POINTS for size in page_fonts):
+        raise ValueError("Label font size must be finite and at least 8pt")
     old = json.loads(Path(previous_sidecar).read_text()) if previous_sidecar else None
     if old and (
         old["output_sha256"] != sha(input_pdf) or old["source_sha256"] != sha(original_pdf)
@@ -298,13 +346,15 @@ def write_number_layer(
         "contract": {
             "zoom": ZOOM,
             "white_floor": WHITE_FLOOR,
-            "min_font_points": 8,
-            "font_points": font_points,
+            "min_font_points": MIN_FONT_POINTS,
+            "font_points": sorted(set(page_fonts)),
             "bbox_kind": "digit_ink",
             "placement_ranking": "nearest_staff_start",
         },
     }
     with fitz.open(input_pdf) as doc, fitz.open(original_pdf) as source:
+        require_renderable_document(doc)
+        require_renderable_document(source)
         if old:
             remove_owned_layer(doc, old)
         if len(doc) != len(source) or len(doc) != len(numbering):
@@ -366,9 +416,13 @@ def write_number_layer(
                     staff,
                     previous_top,
                     occupied,
-                    font_points,
+                    page_fonts[index],
                     # Clears the printed line width when anchored on actual staff lines.
-                    slot_clearance=STAFF_LINE_CLEARANCE_POINTS if lines else 0.0,
+                    slot_clearance=(
+                        STAFF_LINE_CLEARANCE_POINTS * max(1.0, page_fonts[index] / FONT_POINTS)
+                        if lines
+                        else 0.0
+                    ),
                 )
                 before = page.get_contents()
                 page.insert_text(
@@ -469,6 +523,8 @@ def strip_returned_layer(input_pdf, trusted_pdf, trusted_sidecar, original_pdf, 
     ):
         if not (len(incoming) == len(trusted) == len(original) == len(layer["pages"])):
             raise NumberLayerValidationError("Returned PDF page count changed")
+        for document in (incoming, trusted, original):
+            require_renderable_document(document)
         for index, page in enumerate(incoming):
             reference = trusted[index]
             saved = layer["pages"][index]

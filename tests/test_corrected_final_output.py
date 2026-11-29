@@ -4,13 +4,16 @@ from pathlib import Path
 import fitz
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from src.pipeline.review.final_output import (
     CorrectedFinalOutputError,
     _draw_row_start_labels,
+    _page_staff_spacing,
     materialize_corrected_final_outputs,
+    score_staff_spacing_points,
 )
+from src.pipeline.review.number_layer import records_from_run
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -106,6 +109,53 @@ def test_final_pdf_summary_uses_physical_page_without_changing_correction_number
     assert summary["pages"][0]["row_labels"][0]["page_number"] == 3
     assert summary["pages"][0]["row_labels"][0]["row_start_measure_number"] == 42
     assert json.loads(handoff.read_text())["pages"][0]["page_number"] == 1
+
+
+@pytest.mark.parametrize("staff_height, should_warn", [(20, True), (50, False)])
+def test_final_output_warns_about_many_thin_systems(tmp_path, staff_height, should_warn):
+    handoff, run = _setup_final_output_fixture(tmp_path)
+    image_path = handoff.parent / "pages" / "page_001" / "source.png"
+    Image.new("RGB", (300, 4000), "white").save(image_path)
+    handoff_payload = json.loads(handoff.read_text())
+    handoff_payload["pages"][0].update(source_page_number=5, page_size_points=[72, 960])
+    _write_json(handoff, handoff_payload)
+    numbering_path = run / "outputs" / "page_001" / "numbering_final.json"
+    numbering = json.loads(numbering_path.read_text())
+    page = numbering["pages"][0]
+    page["height"] = 4000
+    page["systems"] = [
+        {
+            "staves": [{"bbox": [80, top, 260, top + staff_height]}],
+            "measures": [{"number": i, "bbox": [90, top, 160, top + staff_height]}],
+        }
+        for i, top in enumerate(range(90, 3500, 90), start=1)
+    ]
+    _write_json(numbering_path, numbering)
+
+    summary = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+    assert Path(summary["final_pdf"]).is_file()
+    if should_warn:
+        assert len(summary["warnings"]) == 1
+        assert summary["warnings"][0].startswith("Page 5: detected 37 systems")
+    else:
+        assert summary["warnings"] == []
+
+
+def test_final_output_warns_about_number_jump_on_suppressed_first_row(tmp_path):
+    handoff, run = _setup_final_output_fixture(tmp_path)
+    numbering_path = run / "outputs" / "page_001" / "numbering_final.json"
+    numbering = json.loads(numbering_path.read_text())
+    measures = numbering["pages"][0]["systems"][0]["measures"]
+    measures[0]["number"] = 1
+    measures[1]["number"] = 111
+    _write_json(numbering_path, numbering)
+
+    summary = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+    assert summary["warnings"] == [
+        "Page 1: measure numbers jump from 1 to 111 within one system. "
+        "Check the printed multi-measure rest count."
+    ]
+    assert summary["pages"][0]["rendered_row_labels"] == 0
 
 
 def test_materialize_corrected_final_outputs_creates_clean_pdf_and_review_summary(tmp_path):
@@ -303,6 +353,197 @@ def test_materialize_corrected_final_outputs_uses_page_uniform_label_size(tmp_pa
     assert len({label["label_font_size"] for label in row_labels}) == 1
 
 
+@pytest.mark.parametrize(
+    ("page_points", "raster_scale", "expected_font"),
+    [([730, 1032], 1, 9), ([1460, 2064], 1, 9), ([1460, 2064], 2, 18)],
+)
+def test_label_size_and_gap_follow_page_layout_and_raster_resolution(
+    tmp_path, page_points, raster_scale, expected_font
+):
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    page = handoff["pages"][0]
+    page["page_size_points"] = page_points
+    _write_json(handoff_path, handoff)
+    source = handoff_path.parent / page["source_image"]
+    Image.new("RGB", (730 * raster_scale, 1032 * raster_scale), "white").save(source)
+    numbering = corrected_run / "outputs" / "page_001" / "numbering_final.json"
+    staff = [100 * raster_scale, 100 * raster_scale, 500 * raster_scale, 160 * raster_scale]
+    _write_json(
+        numbering,
+        {
+            "pages": [
+                {
+                    "systems": [
+                        {"staves": [{"bbox": staff}], "measures": [{"number": 7, "bbox": staff}]}
+                    ]
+                }
+            ]
+        },
+    )
+
+    summary = materialize_corrected_final_outputs(
+        handoff_path=handoff_path, corrected_run_dir=corrected_run
+    )
+
+    label = summary["pages"][0]["row_labels"][0]
+    assert label["label_font_size"] == expected_font
+    assert label["placement"] == "primary_left_gutter"
+    assert label["label_bbox"][2:] == [staff[0] - 2 * raster_scale, staff[1] - 2 * raster_scale]
+    with fitz.open(summary["final_pdf"]) as pdf:
+        assert (pdf[0].rect.width, pdf[0].rect.height) == tuple(page_points)
+
+
+@pytest.mark.parametrize("resolution", [1, 2])
+def test_staff_spacing_uses_repeated_staff_lines_across_wide_margins(resolution):
+    image = Image.new("RGB", (800 * resolution, 600 * resolution), "white")
+    draw = ImageDraw.Draw(image)
+    # The first staff is a differently sized cue. It does not set the result.
+    for top, gap in [(50, 6), (150, 10), (260, 10), (370, 10), (480, 10)]:
+        for line in range(5):
+            y = (top + gap * line) * resolution
+            draw.line((200 * resolution, y, 560 * resolution, y), fill="black")
+    assert _page_staff_spacing(image) == 10 * resolution
+
+
+def test_final_pdf_uses_one_source_staff_scale_despite_bbox_and_page_outliers(tmp_path):
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    base = handoff["pages"][0]
+    pages = []
+    for number, gap in enumerate([5, 5, 9], 1):
+        page_id = f"page_{number:03d}"
+        image_path = handoff_path.parent / f"{page_id}.png"
+        image = Image.new("RGB", (300, 400), "white")
+        draw = ImageDraw.Draw(image)
+        for top in (60, 170, 280):
+            for line in range(5):
+                draw.line((90, top + gap * line, 275, top + gap * line), fill="black")
+        image.save(image_path)
+        pages.append(
+            {
+                **base,
+                "page_id": page_id,
+                "page_size_points": [300, 400],
+                "source_image": image_path.name,
+            }
+        )
+        staff = [90, 170, 275, 204 + number * 5]
+        _write_json(
+            corrected_run / "outputs" / page_id / "numbering_final.json",
+            {
+                "pages": [
+                    {
+                        "systems": [
+                            {
+                                "staves": [{"bbox": staff}],
+                                "measures": [{"number": 7, "bbox": staff}],
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+    _write_json(handoff_path, {**handoff, "pages": pages})
+
+    result = materialize_corrected_final_outputs(
+        handoff_path=handoff_path, corrected_run_dir=corrected_run
+    )
+
+    # 5pt spacing is slightly under the 5.25pt reference: 8.57pt rounds to 9px here.
+    assert result["label_staff_spacing_points"] == 5
+    assert [page["row_labels"][0]["label_font_size"] for page in result["pages"]] == [9, 9, 9]
+
+
+def _staff_pages_fixture(tmp_path, page_gaps, *, points=(300, 400)):
+    """Pages with three printed staves of the given line gap; None is a text-free page."""
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    base = handoff["pages"][0]
+    pages = []
+    for number, gap in enumerate(page_gaps, 1):
+        page_id = f"page_{number:03d}"
+        image = Image.new("RGB", (300, 400), "white")
+        draw = ImageDraw.Draw(image)
+        for top in (60, 170, 280) if gap else ():
+            for line in range(5):
+                draw.line((90, top + gap * line, 275, top + gap * line), fill="black")
+        image.save(handoff_path.parent / f"{page_id}.png")
+        pages.append(
+            {
+                **base,
+                "page_id": page_id,
+                "page_size_points": list(points),
+                "source_image": f"{page_id}.png",
+            }
+        )
+        staff = [90, 170, 275, 220]
+        _write_json(
+            corrected_run / "outputs" / page_id / "numbering_final.json",
+            {
+                "pages": [
+                    {
+                        "systems": [
+                            {
+                                "staves": [{"bbox": staff}],
+                                "measures": [{"number": 7, "bbox": staff}],
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+    _write_json(handoff_path, {**handoff, "pages": pages})
+    return handoff_path, corrected_run
+
+
+@pytest.mark.parametrize(
+    ("page_gaps", "spacing", "font_points"),
+    [
+        ([None, 10], 10, 17.1),  # A cover does not veto the only music page.
+        ([None, None, 10, 10], 10, 17.1),
+        ([None, None, 10], None, 9),  # Under half of the pages can be measured.
+        ([5, 10], None, 9),  # Two printed sizes without a majority.
+    ],
+)
+def test_score_staff_spacing_basis_is_shared_by_raster_and_number_layer(
+    tmp_path, page_gaps, spacing, font_points
+):
+    handoff, run = _staff_pages_fixture(tmp_path, page_gaps)
+
+    result = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+
+    assert score_staff_spacing_points(handoff) == spacing
+    assert result["label_staff_spacing_points"] == spacing
+    assert result["label_size_basis"] == (
+        "page_long_edge" if spacing is None else "printed_staff_spacing"
+    )
+    assert result["warnings"] == []
+    assert {page["row_labels"][0]["label_font_size"] for page in result["pages"]} == {
+        round(font_points)
+    }
+    assert {record["font_points"] for record in records_from_run(handoff, run)} == {font_points}
+
+
+def test_small_staves_keep_one_legibility_floor_in_every_output(tmp_path):
+    handoff, run = _staff_pages_fixture(tmp_path, [3, 3])
+    result = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+
+    # Proportional sizing alone would give 9 * 3 / 5.25 = 5.1pt (1 raster px per point).
+    assert result["label_size_basis"] == "printed_staff_spacing"
+    assert {page["row_labels"][0]["label_font_size"] for page in result["pages"]} == {8}
+    assert {record["font_points"] for record in records_from_run(handoff, run)} == {8}
+
+
+def test_staff_spacing_is_unavailable_with_disagreeing_staves():
+    image = Image.new("L", (700, 600), "white")
+    draw = ImageDraw.Draw(image)
+    for top, gap in [(50, 5), (150, 5), (260, 10), (390, 10)]:
+        for line in range(5):
+            draw.line((100, top + gap * line, 600, top + gap * line), fill="black")
+    assert _page_staff_spacing(image) is None
+
+
 def test_materialize_corrected_final_outputs_rejects_absolute_package_paths(tmp_path):
     handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
     payload = json.loads(handoff_path.read_text(encoding="utf-8"))
@@ -402,6 +643,28 @@ def test_row_label_without_clear_space_fails_instead_of_erasing_score_ink():
         _draw_row_start_labels(source, records, pixels_per_point=2.0)
 
     assert np.array_equal(np.asarray(source), pixels)
+
+
+def test_row_label_can_use_clear_space_above_a_staff_flush_with_scan_edge():
+    pixels = np.full((600, 600, 3), 255, dtype=np.uint8)
+    for y in range(300, 360, 12):
+        pixels[y : y + 2, :580] = 0
+    pixels[200:300, :36] = 0  # Scan edge and print occupy the old search region.
+    record = {
+        "page_id": "page_001",
+        "row_id": "row_003",
+        "row_start_measure_number": 12,
+        "row_bbox": [0, 300, 580, 350],
+        "top_staff_bbox": [0, 300, 580, 350],
+    }
+
+    output = _draw_row_start_labels(Image.fromarray(pixels), [record], pixels_per_point=2.0)
+
+    x0, y0, x1, y1 = record["label_bbox"]
+    assert x0 >= 38
+    assert y1 <= 296
+    assert (np.asarray(output)[y0:y1, x0:x1] < 255).any()
+    assert (np.asarray(output)[pixels.min(axis=2) == 0] == 0).all()
 
 
 def test_materialize_corrected_final_outputs_writes_no_pdf_without_safe_label_placement(tmp_path):

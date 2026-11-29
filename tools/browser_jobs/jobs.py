@@ -205,5 +205,7 @@ class Jobs:
                 if result.status in READY:
                     job["pdf"] = f"/jobs/{job_id}/pdf"
                     job["review"] = f"/jobs/{job_id}/review/"
+                    if result.warnings:
+                        job["warnings"] = [warning["message"] for warning in result.warnings]
             jobs.append(job)
         return sorted(jobs, key=lambda job: (job["created_at"] or "", job["id"]), reverse=True)

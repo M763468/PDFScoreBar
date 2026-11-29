@@ -14,6 +14,7 @@ const copy = {
     requestError: "Could not submit the job", fileError: "Choose a non-empty PDF within 256 MiB",
     pagesError: "Enter positive page numbers separated by commas", busy: "Wait for a job to finish",
     page: "Page",
+    warning: "Warning",
     stages: {
       job: "Starting job", input_validation: "Checking input", pdf_render: "Rendering PDF",
       score_detection: "Detecting score features", measure_construction: "Building measures",
@@ -41,6 +42,7 @@ const copy = {
     requestError: "ジョブを送信できませんでした", fileError: "256 MiB以下の空でないPDFを選択してください",
     pagesError: "正のページ番号をカンマで区切って入力してください", busy: "実行中のジョブが終わるまでお待ちください",
     page: "ページ",
+    warning: "警告",
     stages: {
       job: "開始処理", input_validation: "入力を検証", pdf_render: "PDFを画像化",
       score_detection: "楽譜を認識", measure_construction: "小節を構成",
@@ -97,6 +99,12 @@ function render() {
       status.textContent += " · " + (text.errors[code] || code);
     }
     row.append(name, identity, status);
+    for (const message of job.warnings || []) {
+      const warning = document.createElement("p");
+      warning.setAttribute("role", "alert");
+      warning.textContent = text.warning + " · " + message;
+      row.append(warning);
+    }
     if (job.pdf) {
       const open = document.createElement("a");
       open.href = job.pdf;

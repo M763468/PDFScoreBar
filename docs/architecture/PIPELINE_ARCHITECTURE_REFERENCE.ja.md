@@ -1,6 +1,6 @@
 # 現行パイプライン — 実装・技術契約リファレンス
 
-<!-- translation: {"original":"PIPELINE_ARCHITECTURE_REFERENCE.md","source":{"sha256":"36e76d4488e859e341e5110c097c0ec124ff94555b4976ea020a0d0ea26e2741"},"state":"reviewed"} -->
+<!-- translation: {"original":"PIPELINE_ARCHITECTURE_REFERENCE.md","source":{"sha256":"9772d262c8325e540bdde3f3b09ee5326d6dc4b43c9a212f27a66dfd4fbf74bf"},"state":"reviewed"} -->
 
 [English / 原文](PIPELINE_ARCHITECTURE_REFERENCE.md) · [アーキテクチャ概要に戻る](PIPELINE_ARCHITECTURE.ja.md)
 
@@ -23,7 +23,7 @@ engineとともに、パッケージに紐付く`tools/review_correction`アプ�
 再開セッション、プロセスロックで保護されたアプリケーション状態を所有する。
 アップロードされた注釈付きPDFは、チェックポイントの元のソースと照合して検証し、
 クリーンな認識入力とは別に表示する。再開後の適用処理は保持済みの認識結果を再利用し、
-`review/number_layer.py`で検証済みの9 pt番号レイヤーを追加し、ネイティブ注釈とCropBoxを保持する。
+`review/number_layer.py`で五線間隔に合わせた大きさの検証済み番号レイヤーを追加し、ネイティブ注釈とCropBoxを保持する。
 注釈だけを変更した再エクスポートでもxrefが変わる場合がある。再開アダプターは、
 所有する古いストリームを除去する前に、順序付きのコンテンツ/ストリームハッシュ、マーカー、
 ページ全体のレンダリングを、検証の裏付けがあるパッケージ内の結果と照合して同一性を確認する。

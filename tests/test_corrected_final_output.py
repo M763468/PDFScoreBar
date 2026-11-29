@@ -11,7 +11,9 @@ from src.pipeline.review.final_output import (
     _draw_row_start_labels,
     _page_staff_spacing,
     materialize_corrected_final_outputs,
+    score_staff_spacing_points,
 )
+from src.pipeline.review.number_layer import records_from_run
 
 
 def _write_json(path: Path, payload: dict) -> None:
@@ -448,8 +450,87 @@ def test_final_pdf_uses_one_source_staff_scale_despite_bbox_and_page_outliers(tm
         handoff_path=handoff_path, corrected_run_dir=corrected_run
     )
 
+    # 5pt spacing is slightly under the 5.25pt reference: 8.57pt rounds to 9px here.
     assert result["label_staff_spacing_points"] == 5
     assert [page["row_labels"][0]["label_font_size"] for page in result["pages"]] == [9, 9, 9]
+
+
+def _staff_pages_fixture(tmp_path, page_gaps, *, points=(300, 400)):
+    """Pages with three printed staves of the given line gap; None is a text-free page."""
+    handoff_path, corrected_run = _setup_final_output_fixture(tmp_path)
+    handoff = json.loads(handoff_path.read_text())
+    base = handoff["pages"][0]
+    pages = []
+    for number, gap in enumerate(page_gaps, 1):
+        page_id = f"page_{number:03d}"
+        image = Image.new("RGB", (300, 400), "white")
+        draw = ImageDraw.Draw(image)
+        for top in (60, 170, 280) if gap else ():
+            for line in range(5):
+                draw.line((90, top + gap * line, 275, top + gap * line), fill="black")
+        image.save(handoff_path.parent / f"{page_id}.png")
+        pages.append(
+            {
+                **base,
+                "page_id": page_id,
+                "page_size_points": list(points),
+                "source_image": f"{page_id}.png",
+            }
+        )
+        staff = [90, 170, 275, 220]
+        _write_json(
+            corrected_run / "outputs" / page_id / "numbering_final.json",
+            {
+                "pages": [
+                    {
+                        "systems": [
+                            {
+                                "staves": [{"bbox": staff}],
+                                "measures": [{"number": 7, "bbox": staff}],
+                            }
+                        ]
+                    }
+                ]
+            },
+        )
+    _write_json(handoff_path, {**handoff, "pages": pages})
+    return handoff_path, corrected_run
+
+
+@pytest.mark.parametrize(
+    ("page_gaps", "spacing", "font_points"),
+    [
+        ([None, 10], 10, 17.1),  # A cover does not veto the only music page.
+        ([None, None, 10, 10], 10, 17.1),
+        ([None, None, 10], None, 9),  # Under half of the pages can be measured.
+        ([5, 10], None, 9),  # Two printed sizes without a majority.
+    ],
+)
+def test_score_staff_spacing_basis_is_shared_by_raster_and_number_layer(
+    tmp_path, page_gaps, spacing, font_points
+):
+    handoff, run = _staff_pages_fixture(tmp_path, page_gaps)
+
+    result = materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+
+    assert score_staff_spacing_points(handoff) == spacing
+    assert result["label_staff_spacing_points"] == spacing
+    assert result["label_size_basis"] == (
+        "page_long_edge" if spacing is None else "printed_staff_spacing"
+    )
+    assert result["warnings"] == []
+    assert {page["row_labels"][0]["label_font_size"] for page in result["pages"]} == {
+        round(font_points)
+    }
+    assert {record["font_points"] for record in records_from_run(handoff, run)} == {font_points}
+
+
+def test_number_layer_keeps_its_legibility_floor_for_small_staves(tmp_path):
+    handoff, run = _staff_pages_fixture(tmp_path, [3, 3])
+    materialize_corrected_final_outputs(handoff_path=handoff, corrected_run_dir=run)
+
+    assert score_staff_spacing_points(handoff) == 3
+    assert {record["font_points"] for record in records_from_run(handoff, run)} == {8}
 
 
 def test_staff_spacing_is_unavailable_with_disagreeing_staves():

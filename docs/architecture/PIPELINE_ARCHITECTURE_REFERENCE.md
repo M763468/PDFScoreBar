@@ -17,7 +17,7 @@ The local review application owns immutable `history/` checkpoints, package-scop
 resume sessions and process-locked application state. An uploaded annotated PDF is
 validated against the checkpoint's original source and displayed separately from clean
 recognition inputs. Resumed apply operations reuse retained recognition and use
-`review/number_layer.py` to add a verified 9 pt numbering layer while preserving native
+`review/number_layer.py` to add a verified, staff-spacing-sized numbering layer while preserving native
 annotations and CropBoxes. Annotation-only re-exports may remap xrefs: the resume adapter
 proves ordered content/stream hashes, markers and full-page rendering against attested
 package-local results before removing the old owned streams. Unknown rewrites are rejected.

@@ -256,8 +256,8 @@ The panel's **PDF generation history** records successful, failed and interrupte
 attempts; a later success does not remove an earlier failure.
 
 The resumed canvas shows the uploaded annotations. PDF generation recalculates numbering
-from the retained recognition artifacts and adds uniformly sized 9 pt row numbers near
-the staff. It preserves the annotated PDF's CropBoxes, original annotations and background.
+from the retained recognition artifacts and adds row numbers near the staff, sized from the
+printed staff spacing like the other numbered outputs (at least 8 pt). It preserves the annotated PDF's CropBoxes, original annotations and background.
 If there is no safe placement, generation reports an error; it does not erase handwriting.
 Keep the review package, its `history/`, `resumed_sessions/`, retained source artifacts,
 and generated `.layer.json` files together. History checks external retained dependencies;

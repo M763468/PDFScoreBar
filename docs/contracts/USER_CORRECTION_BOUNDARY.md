@@ -17,20 +17,28 @@ stays in each attempt's `corrected/final/` directory.
 Both PDF outputs omit row-start number 1, including after a movement reset. Pickup number
 0 and subsequent row-start numbers are eligible for display. The final summary and annotated
 PDF sidecar list intentionally suppressed row IDs separately from drawn labels.
-Initial and corrected raster PDFs derive one label scale for the score from its unchanged
-source page images. They look for repeated, evenly spaced five-line runs in overlapping
-horizontal strips. A page needs at least three distinct staves supported across strips.
-Convert the observed spacing to PDF points using recorded visible page geometry. At least
-60% of the staves on an eligible page and 60% of the handoff pages must agree within 15%
-of their respective medians. The score-wide median then sets a font of 9pt per 5pt of
-staff spacing, calibrated against a normally rendered Prokofiev viola part. Staff boxes,
-manual corrections and individual divisi voices do not set the font.
+Every numbered PDF (the initial raster, the corrected raster and the annotated-resume
+number layer) derives one label scale for the score from its unchanged source page images.
+Printed staff spacing is measured by looking for repeated, evenly spaced five-line runs in
+overlapping horizontal strips; detected staff boxes, `unit_size` from the staff mask,
+manual corrections and individual divisi voices do not set the font. A page yields a value
+when at least three distinct staves are supported across strips and 60% of them agree
+within 15% of their median. Spacing is converted to PDF points using the recorded visible
+page geometry. A page without a value (cover, text, blank or strongly skewed scan) does not
+vote. The score value is the median of the page values when at least half of the handoff
+pages yield one and 60% of those agree within 15% of their median.
+The font is 9pt per 5.25pt of staff spacing, the median spacing of the normally rendered
+parts used for calibration, so a typical part keeps a 9pt label.
 
 When agreement is insufficient, including legacy handoffs lacking the required page
-geometry, use 9pt through a 1032pt long edge (rounded JIS B4). On larger pages, multiply
-by the long edge divided by 1032pt. Both methods scale the text, staff gap, ink padding,
-search distances and isolated-dot area consistently. Geometry and raster coordinates
-keep their existing meanings. Raster rounding and the eight-pixel minimum still apply.
+geometry, the fallback is 9pt through a 1032pt long edge (rounded JIS B4); larger pages
+multiply by the long edge divided by 1032pt. The final summary records the basis in
+`label_size_basis` (`printed_staff_spacing` or `page_long_edge`) and
+`label_staff_spacing_points`. Both bases scale the text, staff gap, ink padding, search
+distances and isolated-dot area consistently. Geometry and raster coordinates keep their
+existing meanings. Raster rounding and the eight-pixel minimum still apply. The
+annotated-resume layer uses the same size with its own 8pt minimum, so on scores with staff
+spacing below about 4.7pt its labels are larger than the raster labels.
 
 The renderer first searches near the staff-relative slot. If small isolated
 dots obstruct the rectangle, it can use a nearby slot where the actual glyph is entirely

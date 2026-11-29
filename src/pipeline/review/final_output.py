@@ -25,7 +25,9 @@ _LABEL_FONT_CANDIDATES = (
     "Arial.ttf",
 )
 _LABEL_FONT_POINTS = 9.0
-_LABEL_REFERENCE_STAFF_SPACE_POINTS = 5.0  # Printed spacing on the Prokofiev part
+# Median printed staff spacing of the normally rendered parts used for calibration
+# (4.9-5.65pt over six works), so a typical part keeps the established 9pt (#562).
+_LABEL_REFERENCE_STAFF_SPACE_POINTS = 5.25
 _LABEL_REFERENCE_LONG_EDGE_POINTS = 1032.0  # JIS B4 (364 mm), rounded up
 _LABEL_GAP_POINTS = 1.75
 _LABEL_SEARCH_POINTS = 12.0
@@ -396,6 +398,52 @@ def _page_staff_spacing(image: Image.Image) -> float | None:
     return _agreed_staff_spacing(samples, len(samples))
 
 
+def _score_staff_spacing(page_spacings: list[float], page_count: int) -> float | None:
+    """Agree on one printed staff spacing in points for a whole score.
+
+    Covers, text and blank pages yield no estimate and do not vote against the
+    music pages, but at least half of the pages must supply one.
+    """
+    if 2 * len(page_spacings) < page_count:
+        return None
+    return _agreed_staff_spacing(page_spacings, len(page_spacings))
+
+
+def score_staff_spacing_points(handoff_path: str | Path) -> float | None:
+    """Estimate printed staff spacing from the unchanged source images of a handoff.
+
+    The initial PDF and every regeneration read the same images, so they agree.
+    Pages without recorded PDF geometry cannot vote on the physical scale.
+    """
+    handoff_path = Path(handoff_path).resolve()
+    pages = _load_json_object(handoff_path, description="manual correction handoff")["pages"]
+    spacings = []
+    for page in pages:
+        if page.get("page_size_points") is None:
+            continue
+        source_image = _resolve_package_path(
+            handoff_path.parent,
+            page.get("source_image"),
+            description=f"{page.get('page_id')}.source_image",
+        )
+        with Image.open(source_image) as image:
+            height_points = _physical_page_size(page, image, [])[1]
+            spacing = _page_staff_spacing(image)
+            if spacing is not None:
+                spacings.append(spacing * height_points / image.height)
+    return _score_staff_spacing(spacings, len(pages))
+
+
+def label_scale_for_page(
+    score_staff_spacing: float | None, page_size_points: tuple[float, float]
+) -> float:
+    """Multiplier of the 9pt label and of every distance used to place it."""
+    if score_staff_spacing is not None:
+        return score_staff_spacing / _LABEL_REFERENCE_STAFF_SPACE_POINTS
+    # Fallback: follow the page layout, never below the established 9pt.
+    return max(1.0, max(page_size_points) / _LABEL_REFERENCE_LONG_EDGE_POINTS)
+
+
 def _top_staff_line_y(dark: np.ndarray, staff: list[float]) -> float | None:
     """Locate the printed top staff line; detected bboxes can include high notes."""
     x0, y0, x1, y1 = staff
@@ -653,11 +701,7 @@ def _render_final_page_image(
                     "staves. Staff detection may have split the five-line staves. "
                     "Check the measure numbers against the score."
                 )
-        label_scale = (
-            score_staff_spacing_points / _LABEL_REFERENCE_STAFF_SPACE_POINTS
-            if score_staff_spacing_points is not None
-            else max(1.0, max(page_size_points) / _LABEL_REFERENCE_LONG_EDGE_POINTS)
-        )
+        label_scale = label_scale_for_page(score_staff_spacing_points, page_size_points)
         rendered = _draw_row_start_labels(
             image,
             records,
@@ -737,10 +781,7 @@ def materialize_corrected_final_outputs(
     page_summaries: list[dict[str, Any]] = []
     warnings: list[str] = []
 
-    # Estimate once from the unchanged source images of this handoff. Pages
-    # without recorded PDF geometry cannot vote on the physical scale.
     prepared_pages = []
-    staff_spacings = []
     for index, page in enumerate(pages):
         if not isinstance(page, dict):
             raise CorrectedFinalOutputError(f"pages[{index}] must be a JSON object")
@@ -766,14 +807,14 @@ def materialize_corrected_final_outputs(
 
         with Image.open(source_image) as probe:
             page_size_points = _physical_page_size(page, probe, warnings)
-            if page.get("page_size_points") is not None:
-                spacing = _page_staff_spacing(probe)
-                if spacing is not None:
-                    staff_spacings.append(spacing * page_size_points[1] / probe.height)
         prepared_pages.append(
             (page_id, page_number, source_image, corrected_numbering, page_size_points)
         )
-    score_staff_spacing = _agreed_staff_spacing(staff_spacings, len(pages))
+    score_staff_spacing = score_staff_spacing_points(handoff_path)
+    if score_staff_spacing is None:
+        logging.getLogger(__name__).info(
+            "No consistent printed staff spacing; label size follows page dimensions"
+        )
 
     try:
         for (
@@ -841,6 +882,9 @@ def materialize_corrected_final_outputs(
         "rendering_contract": "row_start_measure_number_labels_from_corrected_final_numbering",
         "page_count": len(page_summaries),
         "label_staff_spacing_points": score_staff_spacing,
+        "label_size_basis": (
+            "page_long_edge" if score_staff_spacing is None else "printed_staff_spacing"
+        ),
         "pages": page_summaries,
         "warnings": warnings,
     }

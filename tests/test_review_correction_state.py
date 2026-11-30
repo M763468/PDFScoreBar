@@ -128,6 +128,7 @@ def test_failed_record_and_apply_keep_previous_successful_result(tmp_path):
     assert snap["package"]["current_result"] == successful
     assert snap["package"]["status"] == "error"
     assert {s["error"] for s in snap["states"]} == {"disk full", "engine failed"}
+    assert [s["recording_error"] for s in snap["states"] if "recording_error" in s] == ["disk full"]
     state.note_record_success(0, "mmr_measure_span")
     retry = state.begin_apply()
     assert retry == state.capture_identity()

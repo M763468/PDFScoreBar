@@ -20,7 +20,8 @@ let selectedMeasure = null;
 let selectedBarline = null;
 let selectedItemIndex = null;
 let draftBBox = null;
-let mode = "select";
+let barlineCommitInFlight = false;
+let sessionInfo = null;
 let dirtyTypes = new Set();
 let movementSaveChain = Promise.resolve();
 let movementLastSaveError = null;
@@ -44,8 +45,7 @@ const previewNumbersBtn = document.getElementById("previewNumbersBtn");
 const exportMovementBtn = document.getElementById("exportMovementBtn");
 const helpBtn = document.getElementById("helpBtn");
 const helpPanel = document.getElementById("helpPanel");
-const selectModeBtn = document.getElementById("selectModeBtn");
-const drawModeBtn = document.getElementById("drawModeBtn");
+const discardDraftBtn = document.getElementById("discardDraftBtn");
 const addItemBtn = document.getElementById("addItemBtn");
 const deleteItemBtn = document.getElementById("deleteItemBtn");
 
@@ -230,7 +230,10 @@ function updateOps(preserveSelection = false) {
   if (selectedOperation && OPS[currentType()].some(([value]) => value === selectedOperation)) {
     opSelect.value = selectedOperation;
   }
-  if (!preserveSelection) selectedItemIndex = null;
+  if (!preserveSelection) {
+    clearBarlineInteraction();
+    if (currentType() === "barline_construction") selectedMeasure = null;
+  }
   updateControlState();
 }
 
@@ -252,12 +255,11 @@ function updateControlState() {
     type === "mmr_measure_span" && op === "set_measure_span" ? "flex" : "none";
   movementBoundaryPanel.style.display = movementMode ? "" : "none";
 
-  // Only barline editing has two interaction modes. Other correction surfaces
-  // select their target directly on the score.
-  selectModeBtn.style.display = barlineMode ? "" : "none";
-  drawModeBtn.style.display = barlineMode ? "" : "none";
-  drawModeBtn.disabled = !barlineMode;
-  if (!barlineMode && mode === "draw") setMode("select");
+  if (barlineMode) {
+    document.getElementById("taskHelp").textContent =
+      reviewerCopy(op === "add_barline" ? "ui.drawBarlineHelp" : "ui.removeBarlineHelp");
+  }
+  updatePanControl();
 
   // Other correction types on this page may still have pending edits.
   saveBtn.style.display = "";
@@ -288,12 +290,15 @@ function updateControlState() {
   draw();
 }
 
-function setMode(nextMode) {
-  mode = nextMode;
-  selectModeBtn.classList.toggle("active", mode === "select");
-  drawModeBtn.classList.toggle("active", mode === "draw");
-  if (mode === "draw") panMode = false;
-  updatePanControl();
+function drawingBarline() {
+  return currentType() === "barline_construction" && currentOp() === "add_barline";
+}
+
+function clearBarlineInteraction() {
+  releaseTransientInteraction();
+  draftBBox = null;
+  selectedBarline = null;
+  selectedItemIndex = null;
 }
 
 function resetView() {
@@ -330,7 +335,7 @@ function canvasPoint(event) {
 function updatePanControl() {
   panModeBtn.classList.toggle("active", panMode);
   panModeBtn.setAttribute("aria-pressed", String(panMode));
-  canvas.style.cursor = panMode ? "grab" : mode === "draw" ? "crosshair" : "default";
+  canvas.style.cursor = panMode ? "grab" : drawingBarline() ? "crosshair" : "default";
 }
 
 function normalizeBox(box) {
@@ -673,15 +678,18 @@ function draw() {
     pagePreview.forEach((preview, system) => {
       const bounds = layoutSystemBounds(system);
       if (!bounds) return;
-      const shown = measures.find((measure) => String(measure.system) === String(system));
-      const original = shown ? movementSystemOf(shown) : null;
-      const baseline = sourceMeasures
-        .filter((measure) => String(measure.system) === String(original))
-        .sort((a, b) => a.measure - b.measure)[0]?.number;
-      const label = baseline === undefined
-        ? reviewerCopy("ui.previewNumber", {number: preview.first_measure_number})
-        : `${reviewerCopy("ui.previewBase", {number: baseline})} → ${reviewerCopy("ui.previewNumber", {number: preview.first_measure_number})}`;
-      drawLabel(bounds, label, "#ff8a00");
+      const number = preview.first_measure_number;
+      if (!Number.isInteger(number) || number === 1) return;
+      const head = imgToCanvas({x: bounds[0], y: bounds[1]});
+      ctx.save();
+      ctx.font = "bold 14px Arial";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#fff";
+      ctx.fillStyle = "#17212b";
+      const y = Math.max(15, head.y - 4);
+      ctx.strokeText(String(number), head.x, y);
+      ctx.fillText(String(number), head.x, y);
+      ctx.restore();
     });
   }
 
@@ -761,6 +769,33 @@ function pickBarline(imgPt) {
     if (pointInImageBox(imgPt, barlines[i].bbox)) return barlines[i];
   }
   return null;
+}
+
+function selectBarlineAt(imgPt) {
+  let hit = null;
+  let closest = Infinity;
+  const consider = (item, index) => {
+    const box = item.bbox;
+    if (!Array.isArray(box) || box.length !== 4 || !pointInImageBox(imgPt, box)) return;
+    const [x1, y1, x2, y2] = box;
+    const distance = Math.hypot(imgPt.x - (x1 + x2) / 2, Math.max(y1 - imgPt.y, imgPt.y - y2, 0));
+    if (distance <= closest) {
+      hit = {item, index};
+      closest = distance;
+    }
+  };
+  if (!drawingBarline() && layoutStatus === "ready") {
+    barlines.forEach((item) => consider(item, null));
+  }
+  if (showManualToggle.checked) {
+    itemsForCurrentPage("barline_construction").forEach(consider);
+  }
+  selectedMeasure = null;
+  selectedBarline = hit?.index === null ? hit.item : null;
+  selectedItemIndex = hit?.index ?? null;
+  updateSelectionMeta();
+  renderItems();
+  draw();
 }
 
 function pickSystem(imgPt) {
@@ -1101,6 +1136,7 @@ function renderManualItems() {
     div.textContent = manualItemSummary(item, index, type);
     div.onclick = () => {
       selectedItemIndex = index;
+      if (type === "barline_construction") selectedBarline = null;
       updateSelectionMeta();
       renderItems();
       draw();
@@ -1117,6 +1153,11 @@ function renderManualItems() {
 
 function updateActionButtons() {
   const type = currentType();
+  discardDraftBtn.hidden = !draftBBox || !drawingBarline();
+  if (type === "barline_construction") {
+    addItemBtn.disabled = barlineCommitInFlight || layoutStatus !== "ready" ||
+      !(drawingBarline() ? draftBBox && selectedItemIndex === null : barlines.includes(selectedBarline));
+  }
   if (type === "mmr_measure_span") {
     const canClear = Boolean(selectedMeasure && manualMmrMap().get(selectedMeasureKey()));
     deleteItemBtn.style.display = canClear ? "" : "none";
@@ -1134,7 +1175,7 @@ function updateActionButtons() {
   }
   deleteItemBtn.style.display = canRemove ? "" : "none";
   deleteItemBtn.textContent = window.ReviewStrings.remove;
-  deleteItemBtn.disabled = !canRemove;
+  deleteItemBtn.disabled = !canRemove || (type === "barline_construction" && barlineCommitInFlight);
 }
 
 function renderItems() {
@@ -1302,11 +1343,10 @@ function addCorrectionItem() {
   }
 
   if (type === "barline_construction") {
-    const bbox = op === "remove_barline" && selectedBarline ? selectedBarline.bbox : draftBBox;
-    if (!bbox) {
-      saveStatus.textContent = reviewerCopy("selectBarline");
-      return;
-    }
+    if (barlineCommitInFlight || layoutStatus !== "ready" || selectedItemIndex !== null) return;
+    const bbox = op === "add_barline" ? draftBBox
+      : barlines.includes(selectedBarline) ? selectedBarline.bbox : null;
+    if (!bbox) return;
     item = { op, page, bbox: bbox.map((value) => Math.round(value)), reason: currentReason() };
   }
 
@@ -1335,6 +1375,7 @@ function addCorrectionItem() {
   selectedItemIndex = pageItems.length - 1;
   if (type === "barline_construction") {
     draftBBox = null;
+    selectedBarline = null;
     commitBarlineChange();
     return;
   }
@@ -1347,6 +1388,7 @@ function addCorrectionItem() {
 
 function deleteSelectedItem() {
   const type = currentType();
+  if (type === "barline_construction" && barlineCommitInFlight) return;
   if (type === "mmr_measure_span" && selectedMeasure) {
     if (layoutStatus !== "ready") {
       saveStatus.textContent = reviewerCopy("ui.layoutBlocked");
@@ -1601,7 +1643,7 @@ async function refreshLayout() {
     measure_construction: itemsForCurrentPage("measure_construction"),
   };
   layoutStatus = "loading";
-  addItemBtn.disabled = currentType() !== "barline_construction" && currentType() !== "movement_boundary";
+  if (currentType() !== "movement_boundary") addItemBtn.disabled = true;
   renderLayoutNotice();
   try {
     const response = await fetch("/api/structure", {
@@ -1630,6 +1672,7 @@ async function refreshLayout() {
 // Barline changes decide where measures are, so they are saved as they are made and the
 // measure boxes follow the saved result.
 function commitBarlineChange() {
+  barlineCommitInFlight = true;
   layoutRequestId += 1; // an in-flight view describes an older layout
   layoutStatus = "stale";
   selectedMeasure = null;
@@ -1650,7 +1693,11 @@ function commitBarlineChange() {
         document.getElementById("conflictPanel").scrollIntoView({block: "nearest"});
       }
     })
-    .catch(() => {}); // saveCorrectionTypes reports the failure; the layout stays stale
+    .catch(() => {}) // saveCorrectionTypes reports the failure; the layout stays stale
+    .finally(() => {
+      barlineCommitInFlight = false;
+      updateActionButtons();
+    });
 }
 
 function renderLayoutNotice() {
@@ -1857,6 +1904,7 @@ function loadPage() {
   saveStatus.textContent = "";
   layoutRequestId += 1;
   layoutStatus = "loading";
+  updateActionButtons();
   layout = null;
   measures = [];
   barlines = [];
@@ -1923,6 +1971,7 @@ function saveCorrectionPage(type, page, items) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   }).then((response) => {
+    if (response.status === 422) throw new Error(reviewerCopy("ui.noMatchingBarline"));
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     return response.json();
   });
@@ -2034,7 +2083,8 @@ function navigateScoreTarget(direction) {
     selectedBarline = null;
     selectedItemIndex = null;
     movementSystemInput.value = String(displayIndex(selectedMovementSystem));
-  } else if (currentType() === "barline_construction" && barlines.length) {
+  } else if (currentType() === "barline_construction") {
+    if (drawingBarline() || layoutStatus !== "ready" || !barlines.length) return;
     const current = barlines.indexOf(selectedBarline);
     selectedBarline = barlines[Math.max(0, Math.min(barlines.length - 1, current + direction))];
     selectedMeasure = null;
@@ -2052,13 +2102,11 @@ function navigateScoreTarget(direction) {
   draw();
 }
 
-selectModeBtn.onclick = (event) => {
-  event.currentTarget.blur();
-  setMode("select");
-};
-drawModeBtn.onclick = (event) => {
-  event.currentTarget.blur();
-  setMode("draw");
+discardDraftBtn.onclick = () => {
+  draftBBox = null;
+  updateSelectionMeta();
+  updateActionButtons();
+  draw();
 };
 addItemBtn.onclick = (event) => {
   event.currentTarget.blur();
@@ -2119,7 +2167,14 @@ document.getElementById("reviewRestCountsBtn").onclick = (event) => {
 };
 
 typeSelect.onchange = updateOps;
-opSelect.onchange = updateControlState;
+opSelect.onchange = () => {
+  if (currentType() === "barline_construction") {
+    clearBarlineInteraction();
+    selectedMeasure = null;
+    panMode = false;
+  }
+  updateControlState();
+};
 movementSystemInput.oninput = () => {
   const visibleSystem = parseInt(movementSystemInput.value, 10);
   selectedMovementSystem =
@@ -2146,6 +2201,7 @@ movementSystemInput.oninput = () => {
 
 window.addEventListener("review-language-changed", () => {
   OPS = window.ReviewStrings.operations;
+  renderSessionInfo();
   updateOps(true);
   if (!currentPage) return;
   renderLayoutNotice();
@@ -2164,7 +2220,6 @@ window.addEventListener("review-language-changed", () => {
 panModeBtn.onclick = () => {
   releaseTransientInteraction();
   panMode = !panMode;
-  if (panMode) setMode("select");
   updatePanControl();
 };
 fitPageBtn.onclick = () => {
@@ -2263,13 +2318,17 @@ canvas.addEventListener("mousedown", (event) => {
   }
   if (event.button !== 0) return;
 
-  if (mode === "draw" && currentType() === "barline_construction") {
-    isDrawing = true;
-    drawStart = { x: pt.x, y: pt.y, w: 0, h: 0 };
+  const imgPt = canvasToImg(pt);
+  if (currentType() === "barline_construction") {
+    if (drawingBarline() && layoutStatus === "ready" && !barlineCommitInFlight &&
+        image.complete && image.naturalWidth) {
+      isDrawing = true;
+      drawStart = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    } else {
+      selectBarlineAt(imgPt);
+    }
     return;
   }
-
-  const imgPt = canvasToImg(pt);
 
   if (currentType() === "movement_boundary") {
     const system = pickSystem(imgPt);
@@ -2293,22 +2352,6 @@ canvas.addEventListener("mousedown", (event) => {
     renderItems();
     draw();
     return;
-  }
-
-  // In barline correction mode, barlines usually lie inside measure boxes.
-  // Prioritize the active correction surface so measure hit-testing does not
-  // make existing barlines effectively unselectable.
-  if (currentType() === "barline_construction") {
-    const barline = pickBarline(imgPt);
-    if (barline) {
-      selectedMeasure = null;
-      selectedBarline = barline;
-      selectedItemIndex = null;
-      updateSelectionMeta();
-      renderItems();
-      draw();
-      return;
-    }
   }
 
   const measure = pickMeasure(imgPt);
@@ -2343,10 +2386,23 @@ window.addEventListener("mouseup", (event) => {
     const end = canvasPoint(event);
     const startImg = canvasToImg({ x: drawStart.x, y: drawStart.y });
     const endImg = canvasToImg(end);
-    draftBBox = normalizeBox([startImg.x, startImg.y, endImg.x, endImg.y]);
+    const dragged = Math.abs(end.y - drawStart.y) >= 5;
     isDrawing = false;
     drawStart = null;
+    const box = normalizeBox([startImg.x, startImg.y, endImg.x, endImg.y]);
+    if (!dragged || box[3] <= box[1]) {
+      selectBarlineAt(endImg);
+      return;
+    }
+    // A vertical drag is valid even when its horizontal movement is zero.
+    if (box[0] === box[2]) {
+      if (box[2] < image.naturalWidth) box[2] += 1;
+      else box[0] -= 1;
+    }
+    draftBBox = box;
+    selectedItemIndex = null;
     updateSelectionMeta();
+    updateActionButtons();
     draw();
     return;
   }
@@ -2393,7 +2449,11 @@ window.addEventListener("keydown", (event) => {
     event.preventDefault();
     navigateScoreTarget(1);
   }
-  if (event.key === "Delete" || event.key === "Backspace") deleteSelectedItem();
+  if (event.key === "Escape" && draftBBox) discardDraftBtn.click();
+  if (scoreFocused && (event.key === "Delete" || event.key === "Backspace")) {
+    event.preventDefault();
+    deleteSelectedItem();
+  }
 });
 
 window.addEventListener("keyup", (event) => {
@@ -2428,7 +2488,18 @@ if (typeof ResizeObserver !== "undefined") {
 
 updateOps();
 
+function renderSessionInfo() {
+  if (!sessionInfo) return;
+  const {id, annotations} = sessionInfo;
+  const context = id ? reviewerCopy("session.resumed", {id}) : reviewerCopy("session.original");
+  const pdf = reviewerCopy(annotations === true ? "session.withAnnotations"
+    : annotations === false ? "session.withoutAnnotations" : "session.unknownAnnotations");
+  document.getElementById("sessionInfo").textContent = `${context} · ${pdf}`;
+}
+
 fetchJSON("/api/pages").then((data) => {
+  sessionInfo = data.session;
+  renderSessionInfo();
   pages = data.pages || [];
   if (!pages.length) {
     pageMeta.textContent = window.ReviewStrings.ui.noPages;

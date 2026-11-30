@@ -387,6 +387,12 @@ def test_cross_job_review_session_rejected_without_path_disclosure(short_root: P
             thread = Thread(target=server.serve_forever)
             thread.start()
             try:
+                original = f"/jobs/{job_a}/review/"
+                assert request("GET", original)[0] == 200
+                assert request("GET", original + "?sess")[0] == 400
+                assert request("GET", original + "?session=")[0] == 400
+                assert request("GET", original + "?session=" + session_a)[0] == 200
+                assert request("GET", f"/jobs/{job_b}/review/?session={session_a}")[0] == 404
                 assert (
                     request("GET", f"/jobs/{job_a}/review/api/state?session={session_a}")[0] == 200
                 )

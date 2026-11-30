@@ -325,11 +325,12 @@ def preview_numbering(handoff_path: str | Path) -> dict:
 
 
 class CorrectionApplication:
-    def __init__(self, package, handoff: Path):
+    def __init__(self, package, handoff: Path, *, publication_lock=None):
         self.package = package
         self.handoff = handoff.resolve()
         self.root = package.root / "application_runs"
         self.lock = Lock()
+        self.publication_lock = publication_lock if publication_lock is not None else Lock()
         self.thread = None
         self.process_lock = None
 
@@ -537,25 +538,27 @@ class CorrectionApplication:
                 and (review / rel).is_file()
             }
             self.package.history.validate_dependencies(checkpoint)
-            result = self.package.state.finish_apply(
-                {
-                    **identity,
-                    "source_handoff": str(self.handoff),
-                    "checkpoint_id": checkpoint,
-                    "consumed_inputs": str(attempt / "consumed_inputs.json"),
-                    "movement_review_inputs": movement_inputs,
-                    **layer_identity,
-                },
-                corrected_run=str(run.resolve()),
-                final_pdf=str(final),
-                final_pdf_sha256=hashlib.sha256(data).hexdigest(),
-            )
-            self.package.history.application_record(
-                attempt.name,
-                {**event, "status": "succeeded", "finished_at": now(), "result": result},
-            )
+            with self.publication_lock:
+                result = self.package.state.finish_apply(
+                    {
+                        **identity,
+                        "source_handoff": str(self.handoff),
+                        "checkpoint_id": checkpoint,
+                        "consumed_inputs": str(attempt / "consumed_inputs.json"),
+                        "movement_review_inputs": movement_inputs,
+                        **layer_identity,
+                    },
+                    corrected_run=str(run.resolve()),
+                    final_pdf=str(final),
+                    final_pdf_sha256=hashlib.sha256(data).hexdigest(),
+                )
+                self.package.history.application_record(
+                    attempt.name,
+                    {**event, "status": "succeeded", "finished_at": now(), "result": result},
+                )
         except Exception as exc:
-            self._fail_apply(exc, attempt, event)
+            with self.publication_lock:
+                self._fail_apply(exc, attempt, event)
         finally:
             if self.process_lock is not None:
                 self.process_lock.close()

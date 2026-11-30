@@ -1,10 +1,10 @@
 # 利用者の補正と GT ツールの境界
 
-<!-- translation: {"original":"USER_CORRECTION_BOUNDARY.md","source":{"sha256":"e8019b8c726dcd315cfd5e279474de1cd4a447ed13d9daeb23a703eb9de28777"},"state":"reviewed"} -->
+<!-- translation: {"original":"USER_CORRECTION_BOUNDARY.md","source":{"sha256":"a57dacd86e0adaf002c411521d2f280123b4dfd72916ab59fd2eeae279d6f119"},"state":"reviewed"} -->
 
 [English / 原文](USER_CORRECTION_BOUNDARY.md)（英語正本）
 
-翻訳元: same PR / SHA-256 `e8019b8c726dcd315cfd5e279474de1cd4a447ed13d9daeb23a703eb9de28777`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
+翻訳元: same PR / SHA-256 `a57dacd86e0adaf002c411521d2f280123b4dfd72916ab59fd2eeae279d6f119`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
 
 この開発者向けリファレンスは、利用者向け補正ツールと GT ツールの責務と永続化の境界を説明します。通常の利用者操作は[ユーザーガイド](../USER_GUIDE.ja.md)を参照してください。
 
@@ -32,6 +32,8 @@
 | `tools/gt_relabel_gui/*config*.json`, `build_*config.py`, `prepare_rebuild_eval2.py` | GT／評価の設定データと開発者向け config ビルダー |
 
 両アプリケーションは低レベルの handoff／描画の考え方を共有しますが、入口、ルート群、保存先は別です。利用者向けサーバーは GT ハンドラーを呼び出しません。この境界は補正ペイロードや detector、MMR、grouping、正規 GT データを変更しません。
+
+どちらの起動経路も個々の接続を別スレッドで受け付け、データの届かない接続の読み取りはタイムアウトします。保存、履歴、番号プレビューなどのパッケージ操作と PDF 生成結果の公開は同じロックで直列化されます。リクエスト本文の読み取りはロック取得前に行います。プロセスをまたぐ書き込みと PDF 生成には既存のファイルロックが適用されます。
 
 ### 修正後の小節構造と修正の対象
 

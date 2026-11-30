@@ -570,6 +570,8 @@ class CorrectionState:
                     "recorded_identity": _digest(page_items) if page_items else None,
                     "applied_identity": last.get("identity") if last else None,
                 }
+                if record_error:
+                    state["recording_error"] = record_error
                 if record_error or self.apply_error:
                     state["error"] = record_error or self.apply_error
                 states.append(state)

@@ -60,7 +60,8 @@ class JobHandler(ReviewHandler):
         if len(parts) >= 4 and parts[1] == "jobs" and JOB_ID.fullmatch(parts[2]):
             job_id, action = parts[2:4]
             if action == "review" and len(parts) == 5:
-                self._review(job_id, "/" + parts[4], parsed.query, write)
+                query = "?" + parsed.query if "?" in self.path else ""
+                self._review(job_id, "/" + parts[4] + query, write)
                 return
             if not write and action == "pdf" and len(parts) == 4:
                 self._pdf(job_id)
@@ -153,16 +154,17 @@ class JobHandler(ReviewHandler):
             self.end_headers()
             shutil.copyfileobj(stream, self.wfile)
 
-    def _review(self, job_id, path, query, write):
-        # Preserve the standalone review server's serialized request handling.
-        with self.server.review_lock:
+    def _review(self, job_id, path, write):
+        with self.server.reviews_lock:
             try:
                 if job_id not in self.server.reviews:
                     handoff = self.server.jobs.artifact(job_id, "review.manual_correction_input")
                     package = ReviewPackage(handoff)
                     self.server.reviews[job_id] = SimpleNamespace(
                         package=package,
-                        application=CorrectionApplication(package, handoff),
+                        application=CorrectionApplication(
+                            package, handoff, publication_lock=self.server.review_lock
+                        ),
                         sessions={},
                     )
                 self.review_context = self.server.reviews[job_id]
@@ -170,11 +172,11 @@ class JobHandler(ReviewHandler):
                 logging.exception("Review package unavailable for %s", job_id)
                 self.send_error(404, "Review package unavailable")
                 return
-            self.path = path + ("?" + query if query else "")
-            if write:
-                super().do_POST()
-            else:
-                super().do_GET()
+        self.path = path
+        if write:
+            super().do_POST()
+        else:
+            super().do_GET()
 
 
 def create_server(jobs: Jobs, *, port: int = 8010) -> ThreadingHTTPServer:
@@ -182,6 +184,7 @@ def create_server(jobs: Jobs, *, port: int = 8010) -> ThreadingHTTPServer:
     server.daemon_threads = False
     server.jobs = jobs
     server.reviews = {}
+    server.reviews_lock = Lock()
     server.review_lock = Lock()
     return server
 

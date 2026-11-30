@@ -1,11 +1,13 @@
+import concurrent.futures
 import http.client
 import json
 import logging
 import re
+import socket
 import subprocess
 import sys
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 
 import pytest
 
@@ -68,7 +70,7 @@ def _request(server, method, path, body=None, headers=None):
 
 
 def _request_with_reason(server, method, path, body=None, headers=None):
-    conn = http.client.HTTPConnection("127.0.0.1", server.server_port)
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
     data = None if body is None else (body if isinstance(body, (bytes, str)) else json.dumps(body))
     request_headers = {"Content-Type": "application/json"} if body is not None else {}
     request_headers.update(headers or {})
@@ -156,6 +158,108 @@ def test_review_routes_only_serve_declared_artifacts(review_server):
     ):
         assert _request(server, "GET", path)[0] in (403, 404)
     assert _request(server, "POST", "/api/probe_log", {"page": "page_001"})[0] == 404
+
+
+@pytest.mark.parametrize("send_headers", [False, True])
+def test_waiting_for_http_input_does_not_block_review(review_server, send_headers):
+    server, _ = review_server
+    with socket.create_connection(server.server_address, timeout=2) as waiting:
+        if send_headers:
+            waiting.sendall(
+                f"POST /api/save HTTP/1.1\r\nHost: 127.0.0.1:{server.server_port}\r\n"
+                "Content-Type: application/json\r\nContent-Length: 200\r\n\r\n{".encode()
+            )
+        assert _request(server, "GET", "/api/state")[0] == 200
+        if send_headers:
+            waiting.shutdown(socket.SHUT_WR)
+            assert waiting.recv(1024).startswith(b"HTTP/1.0 400")
+
+
+def test_threaded_review_serializes_preview_save_and_history(review_server, monkeypatch):
+    server, handoff = review_server
+    started, finish = Event(), Event()
+
+    def preview(path):
+        assert path == handoff.resolve()
+        started.set()
+        assert finish.wait(5)
+        return {"status": "provisional"}
+
+    monkeypatch.setattr(review_server_module, "preview_numbering", preview)
+    save = {"page": 0, "correction_type": "barline_construction", "items": []}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+        preview_request = executor.submit(_request, server, "POST", "/api/preview_numbering", {})
+        assert started.wait(3)
+        save_request = executor.submit(_request, server, "POST", "/api/save", save)
+        history_request = executor.submit(_request, server, "GET", "/api/checkpoints")
+        try:
+            assert _request(server, "GET", "/strings.js")[0] == 200
+            for request in (save_request, history_request):
+                with pytest.raises(concurrent.futures.TimeoutError):
+                    request.result(timeout=0.1)
+        finally:
+            finish.set()
+        assert preview_request.result()[0] == 200
+        assert save_request.result()[0] == 200
+        assert history_request.result()[0] == 200
+
+
+def test_rejects_ineffective_new_barline_removal_but_allows_undoing_legacy_item(review_server):
+    server, handoff = review_server
+    root = handoff.parent
+    raw = root / "pages/page_001/barlines_review.json"
+    raw.write_text(json.dumps([[100, 100, 104, 200]]))
+    output = root / "corrections/barline_construction_overrides.json"
+    output.parent.mkdir()
+    legacy = {"page": 0, "op": "remove_barline", "bbox": [300, 100, 304, 200]}
+    detected = {**legacy, "bbox": [100, 100, 104, 200]}
+    body = {"page": 0, "correction_type": "barline_construction", "items": [legacy]}
+    assert _request(server, "POST", "/api/save", body)[0] == 422
+    assert not output.exists()
+
+    # Simulate a no-op already recorded by an older version.
+    output.write_text(
+        json.dumps(
+            {"schema_version": 1, "correction_type": "barline_construction", "items": [legacy]}
+        )
+    )
+    assert _request(server, "POST", "/api/save", {**body, "items": [legacy, detected]})[0] == 200
+    recorded = output.read_bytes()
+    assert (
+        _request(server, "POST", "/api/save", {**body, "items": [legacy, detected, detected]})[0]
+        == 422
+    )
+    assert output.read_bytes() == recorded
+    assert _request(server, "POST", "/api/save", {**body, "items": [detected]})[0] == 200
+    assert json.loads(output.read_bytes())["items"] == [detected]
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_pages_identify_original_and_resumed_pdf_annotations(review_server, annotated):
+    from tools.review_correction.resume import fitz
+
+    server, handoff = review_server
+    assert json.loads(_request(server, "GET", "/api/pages")[1])["session"] == {
+        "id": None,
+        "annotations": False,
+    }
+    session = "s_" + "a" * 32
+    resumed = _handoff(handoff.parent / "resumed_sessions" / session / "fixture")
+    resumed_root = handoff.parent / "resumed_sessions" / session / "review"
+    resumed.parent.rename(resumed_root)
+    payload = json.loads(handoff.read_bytes())
+    with fitz.open() as pdf:
+        page = pdf.new_page()
+        if annotated:
+            page.add_circle_annot(fitz.Rect(20, 20, 60, 60))
+        pdf.save(resumed_root / "uploaded.pdf")
+    payload["resume"] = {"input_pdf": "uploaded.pdf"}
+    (resumed_root / handoff.name).write_text(json.dumps(payload))
+    assert _request(server, "GET", f"/?session={session}")[0] == 200
+    assert json.loads(_request(server, "GET", f"/api/pages?session={session}")[1])["session"] == {
+        "id": session,
+        "annotations": annotated,
+    }
 
 
 def test_numbering_preview_endpoint_uses_the_active_package_without_options(
@@ -566,6 +670,11 @@ def test_review_session_errors_hide_local_paths_and_classify_status(
     review_server, tmp_path, caplog
 ):
     server, handoff = review_server
+    for query in ("?", "?sess", "?session=", "?session=s_ab", "?session=s_ab&session="):
+        status, body = _request(server, "GET", "/" + query)
+        assert status == 400
+        assert b"Reopen the full saved session URL" in body
+    assert _request(server, "GET", "/?session=s_" + "f" * 32)[0] == 404
     package_root = handoff.parent
     caplog.set_level(logging.WARNING)
 

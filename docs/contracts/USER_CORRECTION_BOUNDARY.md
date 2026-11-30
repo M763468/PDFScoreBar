@@ -71,6 +71,12 @@ The two applications share low-level handoff/rendering concepts, but their entry
 sets, and save sinks are separate. The user server never calls the GT handler. This boundary
 does not change correction payloads or detector, MMR, grouping, or canonical GT data.
 
+Both review entry points accept connections on separate threads and time out idle socket
+reads. The server serializes package operations, including save, history and numbering
+preview, with publication of the PDF generation result. Request bodies are read before
+taking that lock. Existing package and application file locks still govern writes and
+generation across processes.
+
 ### Corrected layout and correction targets
 
 Barline corrections decide where measures are. `src/pipeline/review/apply_corrections.py`

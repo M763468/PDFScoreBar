@@ -25,7 +25,8 @@
     const summary = document.createElement("div");
     summary.className = "small";
     const statusNames = window.ReviewStrings.state.statuses || {};
-    summary.textContent = `${state.package.counts.pending} ${copy.pending} · ${state.package.counts.recorded} ${copy.recorded} · ${state.package.counts.error} ${copy.errors}`;
+    const recordErrors = (state.states || []).filter(entry => entry.recording_error).length;
+    summary.textContent = `${state.package.counts.pending} ${copy.pending} · ${state.package.counts.recorded} ${copy.recorded} · ${recordErrors} ${copy.errors}`;
     panel.appendChild(summary);
     for (const entry of state.states || []) {
       if (currentPage && String(entry.page) !== String(pageValue())) continue;
@@ -37,9 +38,9 @@
       const pageNumber = currentPage && currentPage.source_page_number !== undefined
         ? currentPage.source_page_number : Number(entry.page) + 1;
       line.textContent = `${copy.page} ${pageNumber} · ${typeName}: ${statuses.join(" · ")}`;
-      if (entry.error) line.textContent += ` · ${entry.error}`;
+      if (entry.recording_error) line.textContent += ` · ${entry.recording_error}`;
       // Errors stay visible even when routine per-type details are collapsed.
-      (entry.error ? panel : details || panel).appendChild(line);
+      (entry.recording_error ? panel : details || panel).appendChild(line);
     }
     const identity = document.getElementById("resultIdentity");
     if (identity) identity.textContent = `${copy.source}: ${state.package.current_identity.source_identity} · ${copy.result}: ${state.package.last_successful_result?.result_identity || "—"}`;
@@ -171,7 +172,7 @@
     const summary = state.package;
     const running = (state.states || []).some(entry => entry.application_status === "applying");
     const pending = summary.counts.pending > 0;
-    const errors = (state.states || []).some(entry => entry.error && entry.application_status !== "error");
+    const errors = (state.states || []).some(entry => entry.recording_error);
     apply.disabled = running || pending || errors;
     const last = summary.last_successful_result;
     open.hidden = !last;
@@ -179,8 +180,8 @@
     status.textContent = running ? strings.running : pending ? strings.pending
       : last && !summary.current_result ? strings.stale
       : last ? strings.current : strings.ready;
-    const failure = (state.states || []).find(entry => entry.error);
-    if (failure) status.textContent = `${strings.failure}: ${failure.error}`;
+    const failed = ["failed", "interrupted"].includes(summary.last_application?.status);
+    if (!running && !pending && failed) status.textContent = strings.previousFailure;
     // Listed decisions come first: a stored earlier failure must not hide them.
     const undecided = window.reviewUndecidedCount?.() || 0;
     if (!running && !pending && undecided) status.textContent = strings.blocked.replace("{count}", undecided);

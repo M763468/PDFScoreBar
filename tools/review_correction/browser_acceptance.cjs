@@ -81,23 +81,28 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.locator('#typeSelect').selectOption('barline_construction');
     await page.locator('#opSelect').selectOption('remove_barline');
     await page.waitForFunction(() => barlines.length > 0 && layoutStatus === 'ready');
-    const firstBarlinePoint = await page.evaluate(() => {
-      const box = barlines[0].bbox;
+    const barlinePoint = box => page.evaluate(box => {
       const point = imgToCanvas({x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2});
       const rect = canvas.getBoundingClientRect();
       return {x: rect.left + point.x * rect.width / canvas.width, y: rect.top + point.y * rect.height / canvas.height};
-    });
+    }, box);
+    const firstBarline = await page.evaluate(() => barlines[0].bbox);
+    const clickBarline = async box => {
+      const point = await barlinePoint(box);
+      await page.mouse.click(point.x, point.y);
+    };
     if (await page.locator('#showBarlineNumbersToggle').isChecked()) {
       throw new Error('Barline numbers should be hidden initially');
     }
     await page.locator('#opSelect').selectOption('add_barline');
-    await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
+    await clickBarline(firstBarline);
     if (await page.evaluate(() => draftBBox !== null) || !await page.locator('#addItemBtn').isDisabled()) {
       throw new Error('A click created a barline draft');
     }
     await page.locator('#opSelect').selectOption('remove_barline');
-    await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
+    await clickBarline(firstBarline);
     await page.waitForFunction(() => selectedBarline !== null);
+    const removedBarline = await page.evaluate(() => selectedBarline.bbox);
     const barlineCount = await page.evaluate(() => barlines.length);
     const recordRemoval = async () => {
       await page.locator('#addItemBtn').click();
@@ -106,12 +111,12 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
         window.reviewCorrectionState.get().package.counts.pending === 0, barlineCount);
     };
     await recordRemoval();
-    await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
+    await clickBarline(removedBarline);
     await page.waitForFunction(() => selectedItemIndex !== null);
     await page.locator('#deleteItemBtn').click();
     await page.waitForFunction((count) => !barlineCommitInFlight && barlines.length === count &&
       layoutStatus === 'ready' && dirtyTypes.size === 0, barlineCount);
-    await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
+    await clickBarline(removedBarline);
     await recordRemoval();
     if (await page.evaluate(() => pageConflicts.length)) throw new Error('Unexpected correction conflict');
     const correctedMeasure = await firstMeasurePoint();

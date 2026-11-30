@@ -71,6 +71,49 @@ The two applications share low-level handoff/rendering concepts, but their entry
 sets, and save sinks are separate. The user server never calls the GT handler. This boundary
 does not change correction payloads or detector, MMR, grouping, or canonical GT data.
 
+### Corrected layout and correction targets
+
+Barline corrections decide where measures are. `src/pipeline/review/apply_corrections.py`
+rebuilds a corrected page in one place (`prepare_page_correction`), and final apply, numbering
+preview and the review screen all consume it. `POST /api/structure` returns that layout for one
+page: measure boxes, barlines, the automatic rest counts that survive, the measure each current
+item resolves to, and any conflicts. It uses the saved barline corrections, accepts the
+reviewer's current measure-level items, rebuilds geometry only (no recognition) and writes
+nothing into the package. The review screen saves each barline change as it is made and then
+refreshes the layout. While a refresh is outstanding or has failed, measure-level recording on
+that page is disabled.
+
+A saved measure correction addresses its measure in exactly one of two ways:
+
+| Fields | Meaning |
+| --- | --- |
+| `system`, `measure` (`interval` for `force_measure`) | Position in the **original** layout of the review package. This is the earlier format, unchanged; it is still written on pages without barline corrections. |
+| `target`: `{"bbox", "system", "measure"}` (`mmr_measure_span` only) | A measure of a **corrected** layout, identified by `bbox` in source page pixels. Its positions only describe the item on screen. Top-level `system`/`measure` are rejected on such an item. |
+
+On a page with barline corrections an item follows a measure only when both of its left and
+right edges stay within one staff space (`unit_size`, the minimum width numbering accepts) of
+a measure in the same row. A split, merge, moved or vanished measure, two items resolving to one
+measure, `force_measure` on such a page, a carried configuration override or automatic rest
+count that no longer matches one measure, and a movement boundary whose system changed are
+**conflicts**. Nothing is moved to a guessed measure and nothing is dropped: numbering preview
+and corrected PDF generation return `{"status": "blocked", "conflicts": [...]}` without
+recognition or output, and the command-line apply fails with the first conflict's on-screen
+page, system and measure. The reviewer resolves a conflict by choosing a measure, removing the
+item, or undoing the barline change. A review item replaces a carried configuration override
+of the same measure.
+
+Layout changes never rewrite a saved item, so undoing a barline change makes earlier targets
+apply again. Movement boundaries keep original system positions; apply translates them to the
+corrected system covering the same row (a system that gains its first measure shifts later
+positions).
+
+Compatibility: items in the earlier format load and apply as before when their measure is
+unchanged. A correction that earlier versions silently carried onto a joined or reshaped
+measure is now reported for a decision. The file payload `schema_version`, correction identity
+v1/v2/v3 rules and checkpoint schema are unchanged; checkpoints and resumed sessions carry
+`target` items as ordinary correction content. Versions without this field cannot apply a
+`target` item and fail on it instead of reading it as an original position.
+
 ### Recording responsibility
 
 `ReviewPackage.record_correction` owns the common package-bound recording operation for every

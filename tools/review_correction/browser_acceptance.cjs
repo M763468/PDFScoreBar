@@ -87,12 +87,17 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       return {x: rect.left + point.x * rect.width / canvas.width, y: rect.top + point.y * rect.height / canvas.height};
     });
     await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
-    await page.waitForFunction(() => selectedBarline === barlines[0]);
+    // Overlapping boxes at the same position select the topmost one.
+    await page.waitForFunction(() => selectedBarline !== null);
     await page.locator('#opSelect').selectOption('remove_barline');
+    const barlineCount = await page.evaluate(() => barlines.length);
     await page.locator('#addItemBtn').click();
-    await page.waitForFunction(() => window.reviewCorrectionState.get().package.counts.pending > 0);
-    await page.locator('#saveBtn').click();
-    await page.waitForFunction(() => window.reviewCorrectionState.get().package.counts.pending === 0);
+    // Barline changes save immediately and redraw the measure boxes and barlines.
+    await page.waitForFunction((count) => dirtyTypes.size === 0 && layoutStatus === 'ready' &&
+      layout?.structure_changed && barlines.length < count &&
+      window.reviewCorrectionState.get().package.counts.pending === 0, barlineCount);
+    if (await page.evaluate(() => pageConflicts.length)) throw new Error('Unexpected correction conflict');
+    const correctedMeasure = await firstMeasurePoint();
 
     await page.locator('#typeSelect').selectOption('movement_boundary');
     await page.locator('#itemListHeading').click();
@@ -112,7 +117,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     }
 
     await page.locator('#typeSelect').selectOption('mmr_measure_span');
-    await page.mouse.click(firstMeasure.x, firstMeasure.y);
+    await page.mouse.click(correctedMeasure.x, correctedMeasure.y);
     await page.waitForFunction(() => selectedMeasure === measures[0]);
     await page.locator('#measureSpanInput').fill('2');
     await page.locator('#addItemBtn').click();

@@ -24,11 +24,17 @@ UI_ROOT = Path(__file__).resolve().parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src.pipeline.review.correction_targets import is_anchored, parse_target  # noqa: E402
 from src.pipeline.review.manual_correction_handoff import (  # noqa: E402
     build_manual_gui_config,
     load_manual_correction_handoff,
 )
-from tools.review_correction.application import CorrectionApplication, preview_numbering
+from tools.review_correction.application import (
+    CorrectionApplication,
+    describe_page_structure,
+    find_correction_conflicts,
+    preview_numbering,
+)
 from tools.review_correction.history import (
     CheckpointStore,
     atomic_bytes,
@@ -60,6 +66,7 @@ _POST_CLIENT_ERROR = {
     "/api/state/pending/clear": "Could not update review state",
     "/api/apply": "Could not start corrected PDF generation",
     "/api/preview_numbering": "Could not preview numbering",
+    "/api/structure": "Could not load the corrected measure layout",
 }
 _POST_STORAGE_ERROR = {
     "/api/save": "Could not save correction",
@@ -71,7 +78,9 @@ _POST_STORAGE_ERROR = {
     "/api/state/pending/clear": "Could not update review state",
     "/api/apply": "Could not start corrected PDF generation",
     "/api/preview_numbering": "Could not preview numbering",
+    "/api/structure": "Could not load the corrected measure layout",
 }
+_STRUCTURE_ITEM_TYPES = frozenset({"mmr_measure_span", "measure_construction"})
 
 
 def _inside(path: Path, root: Path) -> bool:
@@ -132,6 +141,8 @@ class ReviewPackage:
                 self.reads[rel] = package_path(self.root, rel)
         self.state = CorrectionState(self.root, self.pages, handoff)
         self.history = CheckpointStore(self)
+        # Rebuilt page geometry, keyed by its exact inputs.
+        self.structure_cache: dict = {}
 
     def _resolve(self, rel: str) -> Path:
         if not isinstance(rel, str) or Path(rel).is_absolute():
@@ -214,6 +225,11 @@ class ReviewPackage:
                 raise ValueError("Correction items must be a list")
             if not all(isinstance(item, dict) for item in items):
                 raise ValueError("Correction items must be objects")
+            for item in items:
+                if is_anchored(item):
+                    if kind != "mmr_measure_span" or str(item.get("page")) != str(page):
+                        raise ValueError("Unsupported correction target")
+                    parse_target(item)
             existing = _load_items(path, kind)
             merged = [item for item in existing if str(item.get("page")) != str(page)] + items
             config = next(p for p in self.pages if str(p["page"]) == str(page))
@@ -661,7 +677,39 @@ class ReviewHandler(BaseHTTPRequestHandler):
                     raise ValueError(
                         "Apply uses the active review package and accepts no paths or options"
                     )
+                conflicts = []
+                if not application.lock.locked():
+                    try:
+                        conflicts = find_correction_conflicts(
+                            package.handoff_path, package.structure_cache
+                        )
+                    except (ValueError, OSError, KeyError, TypeError):
+                        # The application run records the underlying failure.
+                        LOGGER.warning("Could not check corrections before apply", exc_info=True)
+                if conflicts:
+                    self._json({"status": "blocked", "conflicts": conflicts})
+                    return
                 self._json(application.start())
+                return
+            if parsed.path == "/api/structure":
+                page = payload.get("page")
+                items = payload.get("items", {})
+                if (
+                    set(payload) - {"page", "items"}
+                    or type(page) is not int
+                    or not isinstance(items, dict)
+                    or set(items) - _STRUCTURE_ITEM_TYPES
+                    or not all(
+                        isinstance(values, list) and all(isinstance(v, dict) for v in values)
+                        for values in items.values()
+                    )
+                ):
+                    raise ValueError("Measure layout accepts a page and its measure corrections")
+                self._json(
+                    describe_page_structure(
+                        package.handoff_path, page, items, package.structure_cache
+                    )
+                )
                 return
             if parsed.path == "/api/preview_numbering":
                 if payload:

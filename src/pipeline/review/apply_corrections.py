@@ -9,6 +9,17 @@ from typing import Any, Dict, List, Optional
 
 from src.measure_numbering.types import Score, score_to_dict
 from src.pipeline.core import ensure_dir, get_nested, load_json, load_yaml, write_json
+from src.pipeline.review.correction_targets import (
+    MEASURE_TYPE,
+    MMR_TYPE,
+    CorrectionConflictError,
+    is_anchored,
+    map_movement_boundaries,
+    map_systems,
+    match_measure,
+    measure_boxes,
+    resolve_page_corrections,
+)
 from src.pipeline.review.manual_correction_handoff import (
     canonicalize_manual_correction_outputs,
     load_manual_correction_handoff,
@@ -132,6 +143,9 @@ def _mmr_suppression_override_payload(
             continue
         for item in items:
             if not isinstance(item, dict) or item.get("op") != "suppress":
+                continue
+            if is_anchored(item):
+                # Addresses the corrected structure; resolved per page after rebuild.
                 continue
             try:
                 key = (int(item["page"]), int(item["system"]), int(item["measure"]))
@@ -408,13 +422,15 @@ def _remap_measure_key(
     source_bbox = _measure_bbox(source_payload, system_index, measure_index)
     corrected_page = _first_numbering_page(corrected_payload, role="corrected numbering payload")
     systems = corrected_page.get("systems")
-    if not isinstance(systems, list) or not (0 <= system_index < len(systems)):
+    # A system that gains its first measure moves the compact index of later systems.
+    corrected_system = map_systems(source_payload, corrected_payload).get(system_index)
+    if not isinstance(systems, list) or corrected_system is None:
         if strict:
             raise ValueError(
                 f"Cannot remap correction key {key}: corrected system no longer exists"
             )
         return None
-    measures = systems[system_index].get("measures")
+    measures = systems[corrected_system].get("measures")
     if not isinstance(measures, list) or not measures:
         if strict:
             raise ValueError(f"Cannot remap correction key {key}: corrected system has no measures")
@@ -446,7 +462,7 @@ def _remap_measure_key(
                 )
             return None
 
-    return (page_index, system_index, best_index)
+    return (page_index, corrected_system, best_index)
 
 
 def _barline_neighborhood_keys(
@@ -589,7 +605,7 @@ def _rebuild_phase_a_numbering(
     current_barline_overrides: List[Dict[str, Any]],
     page_index: int,
     force_single_system: bool,
-) -> tuple[Dict[str, Any], List[List[int]], Dict[str, int]]:
+) -> tuple[Dict[str, Any], List[List[int]], Dict[str, int], List[float]]:
     from src.measure_numbering.pipeline import MeasureNumberingPipeline
     from src.pipeline.utils.images import load_image
 
@@ -613,36 +629,33 @@ def _rebuild_phase_a_numbering(
     score.pages.append(page_obj)
     pipeline.numberer.number_score(score, start_number=1)
     payload = score_to_dict(score)
-    return payload, corrected_barlines, stats
+    # Same compact order as payload systems.
+    unit_sizes = [
+        pipeline.numberer._system_unit_size(system)
+        for system in page_obj.systems
+        if system.measures
+    ]
+    return payload, corrected_barlines, stats, unit_sizes
 
 
-def _remap_user_measure_overrides(
-    overrides: List[Dict[str, Any]],
-    *,
-    page_index: int,
-    source_base: Dict[str, Any],
-    corrected_base: Dict[str, Any],
-    barline_changed: bool,
-) -> List[Dict[str, Any]]:
-    page_overrides: List[Dict[str, Any]] = []
-    for override in overrides:
-        if int(override.get("page", -1)) != page_index:
-            continue
-        item = deepcopy(override)
-        if not barline_changed or item.get("force_measure"):
-            page_overrides.append(item)
-            continue
-        key = (
-            page_index,
-            int(item.get("system", -1)),
-            int(item.get("measure", -1)),
-        )
-        mapped = _remap_measure_key(source_base, corrected_base, key, strict=True)
-        assert mapped is not None
-        item["system"] = mapped[1]
-        item["measure"] = mapped[2]
-        page_overrides.append(item)
-    return page_overrides
+def _read_user_items(
+    staging_paths: Dict[str, List[str | Path]],
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Saved measure-level review items by correction type, in file order."""
+    result: Dict[str, List[Dict[str, Any]]] = {}
+    for correction_type in (MMR_TYPE, MEASURE_TYPE):
+        result[correction_type] = [
+            item
+            for payload in _read_staging_payloads(staging_paths.get(correction_type, []))
+            if isinstance(payload.get("items"), list)
+            for item in payload["items"]
+            if isinstance(item, dict)
+        ]
+    return result
+
+
+def _page_items(items: List[Dict[str, Any]], page_index: int) -> List[Dict[str, Any]]:
+    return [item for item in items if str(item.get("page")) == str(page_index)]
 
 
 def _reuse_auto_mmr_overrides(
@@ -655,6 +668,7 @@ def _reuse_auto_mmr_overrides(
     affected_source_keys: set[tuple[int, int, int]],
     affected_corrected_keys: set[tuple[int, int, int]],
     manual_corrected_keys: set[tuple[int, int, int]],
+    unresolved: Optional[List[tuple[int, int, int]]] = None,
 ) -> List[Dict[str, Any]]:
     reused: Dict[tuple[int, int, int], Dict[str, Any]] = {}
     for override in normalise_measure_overrides(source_payload):
@@ -672,6 +686,9 @@ def _reuse_auto_mmr_overrides(
         if barline_changed:
             remapped = _remap_measure_key(source_base, corrected_base, key, strict=False)
             if remapped is None:
+                if unresolved is not None:
+                    unresolved.append(key)
+                    continue
                 raise ValueError(
                     f"Cannot safely reuse reviewed MMR result outside the corrected barline "
                     f"neighborhood: {key}"
@@ -787,6 +804,208 @@ def _final_numbering_from_retained_geometry(
     return payload, next_number
 
 
+def _cached_rebuild(
+    cache: Optional[Dict[str, Any]], **arguments: Any
+) -> tuple[Dict[str, Any], List[List[int]], Dict[str, int], List[float]]:
+    """Rebuild one page, reusing a geometry-only result for identical inputs."""
+    if cache is None:
+        return _rebuild_phase_a_numbering(**arguments)
+    stamps = [
+        (str(path), Path(path).stat().st_mtime_ns, Path(path).stat().st_size)
+        for path in (arguments["source_image"], arguments["staff_mask"])
+    ]
+    key = hashlib.sha256(
+        json.dumps(
+            [
+                stamps,
+                arguments["reviewed_barlines"],
+                arguments["current_barline_overrides"],
+                arguments["page_index"],
+                arguments["page_number"],
+                arguments["force_single_system"],
+            ],
+            sort_keys=True,
+        ).encode("utf-8")
+    ).hexdigest()
+    if key not in cache:
+        if len(cache) >= 64:
+            cache.pop(next(iter(cache)))
+        cache[key] = _rebuild_phase_a_numbering(**arguments)
+    return deepcopy(cache[key])
+
+
+def prepare_page_correction(
+    *,
+    page: Dict[str, Any],
+    manifest_page: Dict[str, Any],
+    package_root: Path,
+    source_root: Path,
+    source_config: Dict[str, Any],
+    page_barlines: List[Dict[str, Any]],
+    user_items: Dict[str, List[Dict[str, Any]]],
+    legacy_overrides: List[Dict[str, Any]],
+    movement_boundaries: Dict[str, Any],
+    rebuild_cache: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Corrected structure of one page and where its saved corrections apply.
+
+    This is the single interpretation of barline corrections: final apply, numbering
+    preview and the review screen all consume it. It runs no inference.
+    """
+    from src.pipeline.steps.numbering import movement_boundaries_for_page
+
+    page_id = str(page["page_id"])
+    page_number = int(page["page_number"])
+    page_index = page_number - 1
+    source_image = _resolve_package_artifact(
+        package_root, page.get("source_image"), role=f"{page_id}.source_image"
+    )
+    source_final_path = _resolve_package_artifact(
+        package_root, page.get("numbering_final"), role=f"{page_id}.numbering_final"
+    )
+    source_final = load_json(source_final_path)
+    if not isinstance(source_final, dict):
+        raise ValueError(f"{page_id}: numbering_final must be a JSON object")
+    source_base = _source_numbering_base(
+        source_root=source_root, package_root=package_root, page=page
+    )
+    barlines_path = _resolve_package_artifact(
+        package_root, page.get("barlines_review"), role=f"{page_id}.barlines_review"
+    )
+    reviewed_barlines = normalize_barlines(load_json(barlines_path))
+    barline_changed = bool(page_barlines)
+
+    staff_mask = None
+    unit_sizes = None
+    if barline_changed:
+        staff_mask = _resolve_retained_artifact(
+            manifest_page.get("staff_mask"), source_root=source_root, role=f"{page_id}.staff_mask"
+        )
+        corrected_base, corrected_barlines, stats, unit_sizes = _cached_rebuild(
+            rebuild_cache,
+            page_id=page_id,
+            page_number=page_number,
+            source_image=source_image,
+            staff_mask=staff_mask,
+            reviewed_barlines=reviewed_barlines,
+            current_barline_overrides=page_barlines,
+            page_index=page_index,
+            force_single_system=bool(
+                get_nested(source_config, "numbering", "force_single_system", default=False)
+            ),
+        )
+    else:
+        corrected_base = deepcopy(source_base)
+        corrected_barlines = list(reviewed_barlines)
+        stats = {"removed": 0, "added": 0, "remove_requests": 0, "unmatched_remove": 0}
+
+    display_page = int(page.get("source_page_number_one_based", page_number))
+    resolution = resolve_page_corrections(
+        page_index=page_index,
+        page_number=display_page,
+        source_base=source_base,
+        corrected_base=corrected_base,
+        unit_sizes=unit_sizes,
+        structure_changed=barline_changed,
+        legacy_overrides=[
+            item for item in legacy_overrides if int(item.get("page", -1)) == page_index
+        ],
+        user_items=user_items,
+    )
+    conflicts = list(resolution["conflicts"])
+    boundaries, movement_conflicts = map_movement_boundaries(
+        movement_boundaries_for_page(movement_boundaries, page_index),
+        page_index=page_index,
+        page_number=display_page,
+        source_base=source_base,
+        corrected_base=corrected_base,
+        structure_changed=barline_changed,
+    )
+    conflicts.extend(movement_conflicts)
+
+    manual_keys = {
+        (page_index, int(item.get("system", -1)), int(item.get("measure", -1)))
+        for item in resolution["overrides"]
+        if not item.get("force_measure") and ("skip" in item or item.get("set_number") is not None)
+    }
+    affected_source = _barline_neighborhood_keys(source_base, page_barlines, page_index=page_index)
+    affected_corrected = _barline_neighborhood_keys(
+        corrected_base, page_barlines, page_index=page_index
+    )
+    mmr_enabled = bool(get_nested(source_config, "steps", "mmr_overrides", default=False))
+
+    source_mmr_payload: Dict[str, Any] = {"measure_overrides": []}
+    if page.get("mmr_overrides"):
+        source_mmr_path = _resolve_package_artifact(
+            package_root, page.get("mmr_overrides"), role=f"{page_id}.mmr_overrides"
+        )
+        payload = load_json(source_mmr_path)
+        if isinstance(payload, dict):
+            source_mmr_payload = payload
+
+    reuse_arguments = {
+        "page_index": page_index,
+        "source_base": source_base,
+        "corrected_base": corrected_base,
+        "barline_changed": barline_changed,
+        "affected_source_keys": affected_source,
+        "affected_corrected_keys": affected_corrected,
+    }
+    unresolved: List[tuple[int, int, int]] = []
+    reused_auto = _reuse_auto_mmr_overrides(
+        source_mmr_payload,
+        **reuse_arguments,
+        manual_corrected_keys=manual_keys,
+        unresolved=unresolved,
+    )
+    for key in unresolved:
+        anchor = _measure_bbox(source_base, key[1], key[2])
+        same, _, candidates = match_measure(anchor, measure_boxes(corrected_base, unit_sizes))
+        affected = [same] if same else [(box["system"], box["measure"]) for box in candidates]
+        if affected and all((page_index, *item) in manual_keys for item in affected):
+            continue  # The reviewer set every measure this result could belong to.
+        conflicts.append(
+            {
+                "page": page_index,
+                "page_number": display_page,
+                "kind": "automatic",
+                "correction_type": None,
+                "item": None,
+                "location": {"system": key[1], "measure": key[2]},
+                "anchor_bbox": anchor,
+                "candidates": candidates,
+            }
+        )
+
+    return {
+        "page": page,
+        "page_id": page_id,
+        "page_number": page_number,
+        "page_index": page_index,
+        "manifest_page": manifest_page,
+        "source_image": source_image,
+        "source_final": source_final,
+        "source_base": source_base,
+        "corrected_base": corrected_base,
+        "staff_mask": staff_mask,
+        "corrected_barlines": corrected_barlines,
+        "barline_changed": barline_changed,
+        "barline_stats": stats,
+        "user_overrides": resolution["overrides"],
+        "targets": resolution["targets"],
+        "conflicts": conflicts,
+        "movement_boundaries": boundaries,
+        "manual_keys": manual_keys,
+        "reused_auto": reused_auto,
+        "mmr_targets": (affected_corrected - manual_keys) if mmr_enabled else set(),
+        "mmr_pending_keys": affected_corrected if mmr_enabled else set(),
+        # Every automatic result that survives the correction, ignoring manual values.
+        "auto_without_manual": _reuse_auto_mmr_overrides(
+            source_mmr_payload, **reuse_arguments, manual_corrected_keys=set(), unresolved=[]
+        ),
+    }
+
+
 def _run_retained_artifact_correction(
     *,
     normalized_handoff: Dict[str, Any],
@@ -802,6 +1021,7 @@ def _run_retained_artifact_correction(
     manifest_pages = _manifest_pages_by_id(source_manifest)
     current_barlines = _current_barline_overrides(staging_paths)
     current_correction_pages = _current_staging_pages(staging_paths)
+    user_items = _read_user_items(staging_paths)
     canonical_measure_payload = (
         _read_json_object_if_exists(canonical_paths["measure_overrides"]) or {}
     )
@@ -809,166 +1029,55 @@ def _run_retained_artifact_correction(
     force_single_system = bool(
         get_nested(source_config, "numbering", "force_single_system", default=False)
     )
-    mmr_enabled = bool(get_nested(source_config, "steps", "mmr_overrides", default=False))
     # #522: correction never reruns detection, so the source run's recorded
     # detector_route is history, not a setting to apply. Review packages produced by
     # the removed standard route stay correctable; MMR is re-applied in the source
     # run's mode (see _source_used_mmr_support).
 
     states: List[Dict[str, Any]] = []
-    execution_user_overrides: List[Dict[str, Any]] = []
-    barline_stats: Dict[str, Dict[str, int]] = {}
-
     for page in normalized_handoff.get("pages", []):
         page_id = str(page["page_id"])
-        page_number = int(page["page_number"])
-        page_index = page_number - 1
+        page_index = int(page["page_number"]) - 1
         manifest_page = manifest_pages.get(page_id)
         if manifest_page is None:
             raise ValueError(f"{page_id}: page is missing from source manifest")
-
-        source_image = _resolve_package_artifact(
-            package_root,
-            page.get("source_image"),
-            role=f"{page_id}.source_image",
-        )
-        source_final_path = _resolve_package_artifact(
-            package_root,
-            page.get("numbering_final"),
-            role=f"{page_id}.numbering_final",
-        )
-        source_final = load_json(source_final_path)
-        if not isinstance(source_final, dict):
-            raise ValueError(f"{page_id}: numbering_final must be a JSON object")
-
-        source_base = _source_numbering_base(
-            source_root=source_root,
-            package_root=package_root,
+        state = prepare_page_correction(
             page=page,
-        )
-        staff_mask = _resolve_retained_artifact(
-            manifest_page.get("staff_mask"),
+            manifest_page=manifest_page,
+            package_root=package_root,
             source_root=source_root,
-            role=f"{page_id}.staff_mask",
+            source_config=source_config,
+            page_barlines=[
+                item for item in current_barlines if int(item.get("page", -1)) == page_index
+            ],
+            user_items={kind: _page_items(items, page_index) for kind, items in user_items.items()},
+            legacy_overrides=user_measure_overrides,
+            movement_boundaries=movement_boundary_input[0],
         )
-        barlines_path = _resolve_package_artifact(
-            package_root,
-            page.get("barlines_review"),
-            role=f"{page_id}.barlines_review",
-        )
-        reviewed_barlines = normalize_barlines(load_json(barlines_path))
-        page_current_barlines = [
-            item for item in current_barlines if int(item.get("page", -1)) == page_index
-        ]
-        barline_changed = bool(page_current_barlines)
-
-        if barline_changed:
-            corrected_base, corrected_barlines, stats = _rebuild_phase_a_numbering(
-                page_id=page_id,
-                page_number=page_number,
-                source_image=source_image,
-                staff_mask=staff_mask,
-                reviewed_barlines=reviewed_barlines,
-                current_barline_overrides=page_current_barlines,
-                page_index=page_index,
-                force_single_system=force_single_system,
+        if state["staff_mask"] is None:
+            state["staff_mask"] = _resolve_retained_artifact(
+                manifest_page.get("staff_mask"),
+                source_root=source_root,
+                role=f"{page_id}.staff_mask",
             )
-        else:
-            corrected_base = deepcopy(source_base)
-            corrected_barlines = list(reviewed_barlines)
-            stats = {
-                "removed": 0,
-                "added": 0,
-                "remove_requests": 0,
-                "unmatched_remove": 0,
-            }
+        states.append(state)
 
-        page_intermediate = new_run_dir / "intermediate" / page_id
+    # Report every undecided correction at once, before any recognition or output.
+    conflicts = [conflict for state in states for conflict in state["conflicts"]]
+    if conflicts:
+        raise CorrectionConflictError(conflicts)
+
+    execution_user_overrides: List[Dict[str, Any]] = []
+    barline_stats: Dict[str, Dict[str, int]] = {}
+    for state in states:
+        page_intermediate = new_run_dir / "intermediate" / state["page_id"]
         ensure_dir(page_intermediate)
-        write_json(page_intermediate / "numbering_base.json", corrected_base)
-        if barline_changed:
-            write_json(page_intermediate / "barlines_corrected.json", corrected_barlines)
-        barline_stats[page_id] = stats
-
-        page_execution_user = _remap_user_measure_overrides(
-            user_measure_overrides,
-            page_index=page_index,
-            source_base=source_base,
-            corrected_base=corrected_base,
-            barline_changed=barline_changed,
-        )
-        if barline_changed and any(item.get("force_measure") for item in page_execution_user):
-            raise ValueError(
-                f"{page_id}: combining a barline topology correction with force_measure "
-                "cannot be remapped safely; review the measure-construction correction again"
-            )
-        execution_user_overrides.extend(page_execution_user)
-
-        manual_keys = {
-            (
-                page_index,
-                int(item.get("system", -1)),
-                int(item.get("measure", -1)),
-            )
-            for item in page_execution_user
-            if not item.get("force_measure")
-            and ("skip" in item or item.get("set_number") is not None)
-        }
-
-        affected_source = _barline_neighborhood_keys(
-            source_base,
-            page_current_barlines,
-            page_index=page_index,
-        )
-        affected_corrected = _barline_neighborhood_keys(
-            corrected_base,
-            page_current_barlines,
-            page_index=page_index,
-        )
-        mmr_targets = (affected_corrected - manual_keys) if mmr_enabled else set()
-
-        source_mmr_payload: Dict[str, Any] = {"measure_overrides": []}
-        if page.get("mmr_overrides"):
-            source_mmr_path = _resolve_package_artifact(
-                package_root,
-                page.get("mmr_overrides"),
-                role=f"{page_id}.mmr_overrides",
-            )
-            payload = load_json(source_mmr_path)
-            if isinstance(payload, dict):
-                source_mmr_payload = payload
-
-        reused_auto = _reuse_auto_mmr_overrides(
-            source_mmr_payload,
-            page_index=page_index,
-            source_base=source_base,
-            corrected_base=corrected_base,
-            barline_changed=barline_changed,
-            affected_source_keys=affected_source,
-            affected_corrected_keys=affected_corrected,
-            manual_corrected_keys=manual_keys,
-        )
-
-        states.append(
-            {
-                "page": page,
-                "page_id": page_id,
-                "page_number": page_number,
-                "page_index": page_index,
-                "manifest_page": manifest_page,
-                "source_image": source_image,
-                "source_final": source_final,
-                "source_base": source_base,
-                "corrected_base": corrected_base,
-                "staff_mask": staff_mask,
-                "corrected_barlines": corrected_barlines,
-                "barline_changed": barline_changed,
-                "reused_auto": reused_auto,
-                "manual_keys": manual_keys,
-                "mmr_targets": mmr_targets,
-                "page_intermediate": page_intermediate,
-            }
-        )
+        write_json(page_intermediate / "numbering_base.json", state["corrected_base"])
+        if state["barline_changed"]:
+            write_json(page_intermediate / "barlines_corrected.json", state["corrected_barlines"])
+        state["page_intermediate"] = page_intermediate
+        barline_stats[state["page_id"]] = state["barline_stats"]
+        execution_user_overrides.extend(state["user_overrides"])
 
     applied_measure_path = new_run_dir / "review" / "applied_measure_overrides.json"
     write_json(
@@ -1071,8 +1180,6 @@ def _run_retained_artifact_correction(
             },
         )
 
-    from src.pipeline.steps.numbering import movement_boundaries_for_page
-
     movement_boundaries, movement_review_path, movement_review_digest = movement_boundary_input
 
     first_movement_page = min(
@@ -1119,7 +1226,7 @@ def _run_retained_artifact_correction(
         page_overrides = list(state["auto_mmr"]) + [
             item for item in execution_user_overrides if int(item.get("page", -1)) == page_index
         ]
-        page_boundaries = movement_boundaries_for_page(movement_boundaries, page_index)
+        page_boundaries = state["movement_boundaries"]
         final_payload, current_number = _final_numbering_from_retained_geometry(
             page_id=page_id,
             page_number=state["page_number"],
@@ -1261,6 +1368,7 @@ def apply_corrections_and_rerun(
         corrections_dir,
         overwrite=overwrite,
         staging_paths=staging_paths,
+        defer_targets=True,
     )
 
     carried_forward = _merge_existing_override_inputs(

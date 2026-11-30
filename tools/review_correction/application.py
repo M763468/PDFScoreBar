@@ -7,23 +7,38 @@ import json
 import logging
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock, Thread
+from types import SimpleNamespace
 
 from src.common.file_lock import lock_exclusive_nonblocking, open_lock_file
 from src.pipeline.review.apply_corrections import (
+    _current_barline_overrides,
     _load_movement_boundary_input,
+    _manifest_pages_by_id,
     _merge_existing_override_inputs,
+    _page_items,
     _read_existing_override_inputs,
+    _read_user_items,
     _resolve_source_manifest_path,
     _run_retained_artifact_correction,
     apply_corrections_and_rerun,
+    prepare_page_correction,
+)
+from src.pipeline.review.correction_targets import (
+    MMR_TYPE,
+    CorrectionConflictError,
+    is_anchored,
+    map_systems,
+    measure_boxes,
 )
 from src.pipeline.review.manual_correction_handoff import (
     canonicalize_manual_correction_outputs,
     load_manual_correction_handoff,
     validate_manual_correction_handoff,
 )
+from src.pipeline.steps.manual_corrections import normalise_measure_overrides
 from tools.review_correction.history import (
     identity_matches,
     now,
@@ -34,8 +49,13 @@ from tools.review_correction.history import (
 LOGGER = logging.getLogger(__name__)
 
 
-def preview_numbering(handoff_path: str | Path) -> dict:
-    """Preview saved package corrections through the production numbering consumer."""
+@contextmanager
+def _retained_inputs(handoff_path: str | Path, *, drafts=None, require_movement=True):
+    """Read-only inputs of the retained-artifact consumer for the saved corrections.
+
+    Canonical files are written to a temporary directory, never into the package.
+    ``drafts`` replaces saved measure-level items with the reviewer's current items.
+    """
     handoff_path = Path(handoff_path).resolve()
     package_root = handoff_path.parent
     raw_handoff = load_manual_correction_handoff(handoff_path)
@@ -67,43 +87,202 @@ def preview_numbering(handoff_path: str | Path) -> dict:
     )
     with tempfile.TemporaryDirectory(prefix="pdfscore-numbering-preview-") as temporary:
         temporary_root = Path(temporary)
-        movement_input = _load_movement_boundary_input(
-            normalized_handoff=normalized,
-            package_root=package_root,
-            source_config=source_config,
-            preview_output_path=temporary_root / "movement_boundaries.json",
-        )
+        for kind, items in (drafts or {}).items():
+            draft = temporary_root / "drafts" / f"{kind}.json"
+            draft.parent.mkdir(exist_ok=True)
+            draft.write_text(
+                json.dumps({"schema_version": 1, "correction_type": kind, "items": items}),
+                encoding="utf-8",
+            )
+            staging_paths[kind] = [draft]
+        try:
+            movement_input = _load_movement_boundary_input(
+                normalized_handoff=normalized,
+                package_root=package_root,
+                source_config=source_config,
+                preview_output_path=temporary_root / "movement_boundaries.json",
+            )
+        except (ValueError, OSError, KeyError, TypeError):
+            if require_movement:
+                raise
+            # The structure view stays available; preview and apply report the problem.
+            movement_input = ({"boundaries": []}, None, None)
         canonical_paths = canonicalize_manual_correction_outputs(
             temporary_root / "corrections",
             overwrite=True,
             staging_paths=staging_paths,
+            defer_targets=True,
         )
         _merge_existing_override_inputs(
             canonical_paths=canonical_paths,
             existing_override_inputs=existing,
             staging_paths=staging_paths,
         )
-        corrected_run = temporary_root / "corrected"
-        corrected_run.mkdir()
-        _run_retained_artifact_correction(
-            normalized_handoff=normalized,
+        yield SimpleNamespace(
+            normalized=normalized,
             package_root=package_root,
             source_manifest=source_manifest,
             source_root=source_root,
             source_config=source_config,
-            canonical_paths=canonical_paths,
             staging_paths=staging_paths,
-            new_run_dir=corrected_run,
-            movement_boundary_input=movement_input,
+            canonical_paths=canonical_paths,
+            movement_input=movement_input,
+            temporary_root=temporary_root,
         )
+
+
+def _prepare_saved_page(inputs, page, cache):
+    page_index = int(page["page_number"]) - 1
+    manifest_page = _manifest_pages_by_id(inputs.source_manifest).get(str(page["page_id"]))
+    if manifest_page is None:
+        raise ValueError("Page is missing from the source manifest")
+    canonical = json.loads(inputs.canonical_paths["measure_overrides"].read_text(encoding="utf-8"))
+    return prepare_page_correction(
+        page=page,
+        manifest_page=manifest_page,
+        package_root=inputs.package_root,
+        source_root=inputs.source_root,
+        source_config=inputs.source_config,
+        page_barlines=[
+            item
+            for item in _current_barline_overrides(inputs.staging_paths)
+            if int(item.get("page", -1)) == page_index
+        ],
+        user_items={
+            kind: _page_items(items, page_index)
+            for kind, items in _read_user_items(inputs.staging_paths).items()
+        },
+        legacy_overrides=normalise_measure_overrides(canonical),
+        movement_boundaries=inputs.movement_input[0],
+        rebuild_cache=cache,
+    )
+
+
+def describe_page_structure(
+    handoff_path: str | Path, page_index: int, items: dict | None = None, cache: dict | None = None
+) -> dict:
+    """Corrected measure layout of one page and where its corrections apply.
+
+    Barline corrections are the saved ones. ``items`` may supply the reviewer's current
+    measure-level items so that unsaved edits resolve against the same structure. This
+    rebuilds geometry only: it runs no recognition and writes nothing to the package.
+    """
+    with _retained_inputs(handoff_path, drafts=items, require_movement=False) as inputs:
+        page = next(
+            (
+                entry
+                for entry in inputs.normalized["pages"]
+                if int(entry["page_number"]) - 1 == page_index
+            ),
+            None,
+        )
+        if page is None:
+            raise ValueError("Unknown page")
+        state = _prepare_saved_page(inputs, page, cache)
+        source_systems = {
+            corrected: source
+            for source, corrected in map_systems(
+                state["source_base"], state["corrected_base"]
+            ).items()
+            if corrected is not None
+        }
+        automatic = {
+            (item["system"], item["measure"]): int(item.get("skip", 0))
+            for item in state["auto_without_manual"]
+        }
+        measures = []
+        for box in measure_boxes(state["corrected_base"]):
+            key = (box["system"], box["measure"])
+            auto = None
+            if (page_index, *key) in state["mmr_pending_keys"]:
+                auto = {"state": "pending"}
+            elif key in automatic:
+                auto = {"state": "recognized", "skip": automatic[key]}
+            measures.append(
+                {
+                    "system": key[0],
+                    "measure": key[1],
+                    "bbox": box["bbox"],
+                    "source_system": source_systems.get(key[0]),
+                    "auto": auto,
+                }
+            )
+        return {
+            "page": page_index,
+            "structure_changed": state["barline_changed"],
+            "measures": measures,
+            "barlines": state["corrected_barlines"],
+            "targets": state["targets"],
+            "conflicts": state["conflicts"],
+        }
+
+
+def find_correction_conflicts(handoff_path: str | Path, cache: dict | None = None) -> list[dict]:
+    """Saved corrections that need a decision before numbering can be applied."""
+    conflicts: list[dict] = []
+    with _retained_inputs(handoff_path) as inputs:
+        changed = {
+            int(item.get("page", -1)) for item in _current_barline_overrides(inputs.staging_paths)
+        }
+        changed.update(
+            int(item.get("page", -1))
+            for item in _read_user_items(inputs.staging_paths)[MMR_TYPE]
+            if is_anchored(item)
+        )
+        for page in inputs.normalized["pages"]:
+            if int(page["page_number"]) - 1 in changed:
+                conflicts.extend(_prepare_saved_page(inputs, page, cache)["conflicts"])
+    return conflicts
+
+
+def _applied_spans(corrected_run: Path, page_id: str, page_index: int) -> dict:
+    """Measure counts the corrected run applied, reviewer values after automatic ones."""
+    spans = {}
+    for path in (
+        corrected_run / "intermediate" / page_id / "overrides_mmr.json",
+        corrected_run / "review" / "applied_measure_overrides.json",
+    ):
+        if path.is_file():
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            for item in normalise_measure_overrides(payload):
+                if item.get("page") == page_index:
+                    spans[(item.get("system"), item.get("measure"))] = 1 + int(item.get("skip", 0))
+    return spans
+
+
+def preview_numbering(handoff_path: str | Path) -> dict:
+    """Preview saved package corrections through the production numbering consumer."""
+    with _retained_inputs(handoff_path) as inputs:
+        corrected_run = inputs.temporary_root / "corrected"
+        corrected_run.mkdir()
+        try:
+            _run_retained_artifact_correction(
+                normalized_handoff=inputs.normalized,
+                package_root=inputs.package_root,
+                source_manifest=inputs.source_manifest,
+                source_root=inputs.source_root,
+                source_config=inputs.source_config,
+                canonical_paths=inputs.canonical_paths,
+                staging_paths=inputs.staging_paths,
+                new_run_dir=corrected_run,
+                movement_boundary_input=inputs.movement_input,
+            )
+        except CorrectionConflictError as exc:
+            return {
+                "status": "blocked",
+                "basis": "saved_review_corrections",
+                "conflicts": exc.conflicts,
+            }
         preview_pages = []
-        for page in normalized.get("pages", []):
+        for page in inputs.normalized.get("pages", []):
             page_id = str(page["page_id"])
             page_number = int(page["page_number"])
             output_path = corrected_run / "outputs" / page_id / "numbering_final.json"
             payload = json.loads(output_path.read_text(encoding="utf-8"))
             page_data = (payload.get("pages") or [payload])[0]
+            spans = _applied_spans(corrected_run, page_id, page_number - 1)
             systems = []
+            page_measures = []
             for system_index, system in enumerate(page_data.get("systems", [])):
                 measures = system.get("measures", [])
                 numbered = [
@@ -111,6 +290,16 @@ def preview_numbering(handoff_path: str | Path) -> dict:
                     for measure in measures
                     if isinstance(measure, dict) and measure.get("number") is not None
                 ]
+                for measure_index, measure in enumerate(measures):
+                    page_measures.append(
+                        {
+                            "system": system_index,
+                            "measure": measure_index,
+                            "bbox": measure.get("bbox"),
+                            "number": measure.get("number"),
+                            "span": spans.get((system_index, measure_index), 1),
+                        }
+                    )
                 if numbered:
                     systems.append(
                         {
@@ -125,6 +314,7 @@ def preview_numbering(handoff_path: str | Path) -> dict:
                     "page_number": page["source_page_number_one_based"],
                     "page_id": page_id,
                     "systems": systems,
+                    "measures": page_measures,
                 }
             )
         return {

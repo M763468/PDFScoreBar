@@ -95,6 +95,7 @@ const context = {
   baseMmrOverrides: [{page:0,system:0,measure:1,skip:36,confidence:.999}],
   itemList: {appendChild(node){rows.push(node);}},
   dirtyTypes: pending,
+  layout: null, itemTargets: new Map(), previewMeasures: [],
   details: {open:false},
   document: {createElement: () => ({setAttribute(){}}), getElementById: () => context.details},
   selectMeasure: measure => {context.selected = measure;},
@@ -298,7 +299,7 @@ function makeContext() {
     provisionalNumbering: new Map(), provisionalNumberingVisible: false,
         provisionalNumberingRevision: 0, numberingPreviewRequestId: 0,
     previewNumbersBtn: button, saveStatus: {textContent:''},
-    reviewerCopy: key => key, draw(){},
+    reviewerCopy: key => key, draw(){}, renderItems(){},
     waitForMovementSaves: async () => {}, saveDirtyTypes: async () => {},
     fetch: () => { const request = deferred(); requests.push(request); return request.promise; },
   };

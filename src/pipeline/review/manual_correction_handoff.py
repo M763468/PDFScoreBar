@@ -390,11 +390,16 @@ def _unique_existing_paths(paths: List[str | Path]) -> List[Path]:
     return unique
 
 
+def _has_target(item: Any) -> bool:
+    return isinstance(item, dict) and "target" in item
+
+
 def canonicalize_manual_correction_outputs(
     corrections_dir: str | Path,
     *,
     overwrite: bool = False,
     staging_paths: Optional[Dict[str, List[str | Path]]] = None,
+    defer_targets: bool = False,
 ) -> Dict[str, Path]:
     """Convert GUI staging correction files into pipeline canonical override files.
 
@@ -402,6 +407,10 @@ def canonicalize_manual_correction_outputs(
     consumes canonical ``measure_overrides.json`` and ``barline_overrides.json``
     payloads. This helper keeps that conversion outside the production run path
     and refuses to overwrite user-edited canonical files unless explicitly asked.
+
+    Items with a corrected-structure ``target`` have no canonical key. Only the
+    retained-artifact consumer, which resolves them per page from the staging files,
+    passes ``defer_targets``; any other caller is rejected instead of losing them.
     """
 
     root = Path(corrections_dir)
@@ -447,6 +456,13 @@ def canonicalize_manual_correction_outputs(
             for p in _unique_existing_paths(staging_paths.get("barline_construction", []))
         ]
 
+    if defer_targets:
+        mmr_measure_span = [
+            {**payload, "items": [item for item in payload["items"] if not _has_target(item)]}
+            if payload and isinstance(payload.get("items"), list)
+            else payload
+            for payload in mmr_measure_span
+        ]
     measure_payload = merge_measure_overrides(*measure_construction, *mmr_measure_span)
     barline_payload = merge_barline_overrides(*barline_construction)
 

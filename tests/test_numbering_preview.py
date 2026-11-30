@@ -82,6 +82,11 @@ def test_numbering_preview_uses_retained_artifact_consumer_without_mutating_pack
                     {"system": 0, "first_measure_number": 3, "measure_count": 2},
                     {"system": 1, "first_measure_number": 7, "measure_count": 1},
                 ],
+                "measures": [
+                    {"system": 0, "measure": 0, "bbox": None, "number": 3, "span": 1},
+                    {"system": 0, "measure": 1, "bbox": None, "number": 4, "span": 1},
+                    {"system": 1, "measure": 0, "bbox": None, "number": 7, "span": 1},
+                ],
             }
         ],
     }

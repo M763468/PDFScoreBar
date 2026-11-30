@@ -87,6 +87,22 @@ let numberingPreviewRequestId = 0;
 let movementAfterSource = null;
 let movementAfterPageJump = null;
 
+// The review package's original layout of the current page.
+let sourceMeasures = [];
+let sourceBarlines = [];
+let sourceMmrOverrides = [];
+// Server view of the layout after barline corrections; null while the original applies.
+let layout = null;
+let layoutStatus = "ready"; // ready | loading | stale (barline edit unsaved) | failed
+let layoutError = "";
+let layoutRequestId = 0;
+let layoutRefresh = Promise.resolve();
+let pageConflicts = [];
+let knownConflicts = []; // from layout views and blocked preview/generation, all pages
+let itemTargets = new Map(); // item JSON -> server-resolved measure, or null if undecided
+let previewMeasures = [];
+let highlightedBox = null;
+
 const COLOR_MEASURE = "#3aa3ff";
 const COLOR_BASE_MMR = "#46c46b";
 const COLOR_MANUAL = "#b35cff";
@@ -163,8 +179,9 @@ function manualItemSummary(item, index, correctionType) {
     operationLabel(correctionType, item.op),
     `${copy.page} ${displayIndex(item.page)}`,
   ];
-  if (item.system !== undefined) parts.push(`${copy.system} ${displayIndex(item.system)}`);
-  if (item.measure !== undefined) parts.push(`${copy.measure} ${displayIndex(item.measure)}`);
+  const position = item.target || item;
+  if (position.system !== undefined) parts.push(`${copy.system} ${displayIndex(position.system)}`);
+  if (position.measure !== undefined) parts.push(`${copy.measure} ${displayIndex(position.measure)}`);
   if (item.interval !== undefined) parts.push(`${copy.measure} ${displayIndex(item.interval)}`);
   if (item.measure_span !== undefined) parts.push(reviewerCopy("ui.measureSpanLabel", {span: item.measure_span}));
   if (Array.isArray(item.bbox)) parts.push(`${copy.bbox}=[${item.bbox.join(", ")}]`);
@@ -183,6 +200,7 @@ function selectedMeasureKey() {
 function invalidateProvisionalNumbering() {
   provisionalNumberingRevision += 1;
   provisionalNumberingVisible = false;
+  previewMeasures = [];
   previewNumbersBtn.setAttribute("aria-pressed", "false");
 }
 
@@ -249,8 +267,9 @@ function updateControlState() {
   reasonRow.style.display = movementMode ? "none" : "";
 
   if (movementMode && selectedMeasure && selectedMovementSystem === null) {
-    selectedMovementSystem = selectedMeasure.system;
-    movementSystemInput.value = String(displayIndex(selectedMovementSystem));
+    selectedMovementSystem = movementSystemOf(selectedMeasure);
+    movementSystemInput.value =
+      selectedMovementSystem === null ? "" : String(displayIndex(selectedMovementSystem));
   }
 
   if (movementMode) {
@@ -262,6 +281,8 @@ function updateControlState() {
 
   const noBoundaryOption = opSelect.querySelector("option[value=no_boundary]");
   if (noBoundaryOption) noBoundaryOption.hidden = !currentPage?.movement_boundary_evidence;
+  addItemBtn.disabled =
+    (type === "mmr_measure_span" || type === "measure_construction") && layoutStatus !== "ready";
   renderItems();
   updateSelectionMeta();
   draw();
@@ -388,10 +409,13 @@ function drawBarlineCorrection(item) {
   drawLabel(item.bbox, label, color);
 }
 
-function systemBounds(system) {
-  const systemMeasures = measures.filter(
-    (measure) => String(measure.system) === String(system)
-  );
+// Movement boundaries address systems of the original layout. A barline correction can
+// add a system, so displayed measures keep both positions.
+function movementSystemOf(measure) {
+  return measure.movementSystem === undefined ? measure.system : measure.movementSystem;
+}
+
+function boundsOf(systemMeasures) {
   if (!systemMeasures.length) return null;
   return systemMeasures.reduce(
     (bounds, measure) => [
@@ -407,6 +431,14 @@ function systemBounds(system) {
       systemMeasures[0].bbox[3],
     ]
   );
+}
+
+function systemBounds(system) {
+  return boundsOf(measures.filter((measure) => String(movementSystemOf(measure)) === String(system)));
+}
+
+function layoutSystemBounds(system) {
+  return boundsOf(measures.filter((measure) => String(measure.system) === String(system)));
 }
 
 function movementReviewAt(system) {
@@ -465,7 +497,7 @@ function movementStateAt(system) {
 
 function movementSystemsOnPage() {
   const systems = new Set();
-  measures.forEach((measure) => systems.add(String(measure.system)));
+  measures.forEach((measure) => systems.add(String(movementSystemOf(measure))));
   movementEvidenceCandidates.forEach((candidate) => {
     if (
       String(candidate.page) === String(pageValue()) &&
@@ -542,6 +574,9 @@ function updateMovementTargetMeta() {
     else counts.reviewed += 1;
   });
   movementPageStatus.textContent = reviewerCopy("ui.movementCounts", {existing: counts.existing, confirmed: counts.reviewed, checked: counts.rejected, suggestions: counts.candidates});
+  if (measures.some((measure) => movementSystemOf(measure) !== measure.system)) {
+    movementPageStatus.textContent += ` ${window.ReviewStrings.ui.movementLayoutNote}`;
+  }
   updateMovementFinishButton();
 }
 
@@ -582,6 +617,9 @@ function draw() {
     }
     drawBox(measure.bbox, color, thickness, fill);
     if (showLabels) drawLabel(measure.bbox, label, color);
+    if (effective.pending && showBase) {
+      drawLabel(measure.bbox, window.ReviewStrings.ui.pendingRest, color);
+    }
     if (restReview) {
       const unit = effective.effectiveSpan === 1
         ? window.ReviewStrings.ui.oneMeasure
@@ -600,7 +638,8 @@ function draw() {
   if (showManual) {
     itemsForCurrentPage("barline_construction").forEach(drawBarlineCorrection);
 
-    itemsForCurrentPage("measure_construction").forEach((item) => {
+    // Interval positions of the original layout do not address a corrected one.
+    (layout?.structure_changed ? [] : itemsForCurrentPage("measure_construction")).forEach((item) => {
       const measure = measures.find(
         (candidate) =>
           String(candidate.system) === String(item.system) &&
@@ -619,13 +658,25 @@ function draw() {
     });
   }
 
+  pageConflicts.forEach((conflict) => {
+    if (!conflict.anchor_bbox) return;
+    ctx.save();
+    ctx.setLineDash([7, 4]);
+    drawBox(conflict.anchor_bbox, COLOR_SUPPRESSED, 2.5);
+    ctx.restore();
+    drawLabel(conflict.anchor_bbox, window.ReviewStrings.conflicts.canvas, COLOR_SUPPRESSED);
+  });
+  if (highlightedBox) drawBox(highlightedBox, COLOR_SELECTED, 4, true);
+
   if (provisionalNumberingVisible) {
     const pagePreview = provisionalNumbering.get(String(pageValue())) || new Map();
     pagePreview.forEach((preview, system) => {
-      const bounds = systemBounds(system);
+      const bounds = layoutSystemBounds(system);
       if (!bounds) return;
-      const baseline = measures
-        .filter((measure) => String(measure.system) === String(system))
+      const shown = measures.find((measure) => String(measure.system) === String(system));
+      const original = shown ? movementSystemOf(shown) : null;
+      const baseline = sourceMeasures
+        .filter((measure) => String(measure.system) === String(original))
         .sort((a, b) => a.measure - b.measure)[0]?.number;
       const label = baseline === undefined
         ? reviewerCopy("ui.previewNumber", {number: preview.first_measure_number})
@@ -713,7 +764,7 @@ function pickBarline(imgPt) {
 }
 
 function pickSystem(imgPt) {
-  const systems = Array.from(new Set(measures.map((measure) => String(measure.system))))
+  const systems = Array.from(new Set(measures.map((measure) => String(movementSystemOf(measure)))))
     .map((value) => parseInt(value, 10))
     .filter((value) => Number.isFinite(value));
   for (let i = systems.length - 1; i >= 0; i--) {
@@ -733,12 +784,38 @@ function baseMmrMap() {
   return result;
 }
 
+function sameBox(left, right) {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+// The displayed measure a saved or drafted item applies to; null while undecided.
+function itemTargetKey(item) {
+  const resolved = itemTargets.get(JSON.stringify(item));
+  if (resolved !== undefined) {
+    return resolved ? measureKey(item.page, resolved.system, resolved.measure) : null;
+  }
+  if (item.target) {
+    const match = measures.find((measure) => sameBox(measure.bbox, item.target.bbox));
+    return match ? measureKey(item.page, match.system, match.measure) : null;
+  }
+  // Original positions address a corrected layout only through the server's answer.
+  return layout?.structure_changed ? null : measureKey(item.page, item.system, item.measure);
+}
+
 function manualMmrMap() {
   const result = new Map();
   itemsForCurrentPage("mmr_measure_span").forEach((item) => {
-    result.set(measureKey(item.page, item.system, item.measure), item);
+    const key = itemTargetKey(item);
+    if (key !== null) result.set(key, item);
   });
   return result;
+}
+
+// Measure count the latest numbering preview applied to this measure.
+function previewSpan(measure) {
+  const page = previewMeasures.find((entry) => String(entry.page) === String(pageValue()));
+  const match = (page?.measures || []).find((entry) => entry.bbox && sameBox(entry.bbox, measure.bbox));
+  return match ? match.span : null;
 }
 
 function effectiveMmrState(measure, baseMap = null, manualMap = null) {
@@ -747,7 +824,12 @@ function effectiveMmrState(measure, baseMap = null, manualMap = null) {
   const base = (baseMap || baseMmrMap()).get(key);
   const manual = (manualMap || manualMmrMap()).get(key);
   const baseSkip = base && base.skip !== undefined ? parseInt(base.skip, 10) : 0;
-  const baseSpan = Number.isFinite(baseSkip) ? baseSkip + 1 : 1;
+  let baseSpan = Number.isFinite(baseSkip) ? baseSkip + 1 : 1;
+  let pending = Boolean(base && base.pending && !manual);
+  if (pending && previewSpan(measure) !== null) {
+    baseSpan = previewSpan(measure);
+    pending = false;
+  }
   let effectiveSpan = baseSpan;
   let manualOp = null;
   if (manual) {
@@ -761,18 +843,20 @@ function effectiveMmrState(measure, baseMap = null, manualMap = null) {
     baseSpan,
     effectiveSpan: Number.isFinite(effectiveSpan) ? effectiveSpan : 1,
     manualOp,
+    pending,
   };
 }
 
 function updateSelectionMeta() {
   const parts = [];
   if (currentType() === "movement_boundary" && selectedMovementSystem !== null) {
-    const source = selectedMeasure && String(selectedMeasure.system) === String(selectedMovementSystem)
+    const source = selectedMeasure && String(movementSystemOf(selectedMeasure)) === String(selectedMovementSystem)
       ? ` · ${window.ReviewStrings.ui.measure} ${displayIndex(selectedMeasure.measure)}` : "";
     parts.push(reviewerCopy("ui.movementSelection", {page: displayPageNumber(), system: displayIndex(selectedMovementSystem), source}));
   } else if (selectedMeasure) {
     const state = effectiveMmrState(selectedMeasure);
-    parts.push(reviewerCopy("ui.measureSelection", {page: displayPageNumber(), system: displayIndex(selectedMeasure.system), measure: displayIndex(selectedMeasure.measure), base: state.baseSpan, effective: state.effectiveSpan}));
+    parts.push(reviewerCopy("ui.measureSelection", {page: displayPageNumber(), system: displayIndex(selectedMeasure.system), measure: displayIndex(selectedMeasure.measure), base: state.pending ? "?" : state.baseSpan, effective: state.pending ? "?" : state.effectiveSpan}));
+    if (state.pending) parts.push(window.ReviewStrings.ui.pendingHint);
   }
   if (selectedBarline) {
     const barlineIndex = barlines.indexOf(selectedBarline);
@@ -853,8 +937,12 @@ function renderPageList() {
     if (reviewedBoundaries) movementParts.push(reviewerCopy("ui.confirmed", {count: reviewedBoundaries}));
     if (reviewedNoBoundary) movementParts.push(reviewerCopy("ui.checked", {count: reviewedNoBoundary}));
     const movementSummary = movementParts.length ? ` · ${window.ReviewStrings.ui.movement}: ${movementParts.join(", ")}` : "";
+    const undecided = knownConflicts.filter(
+      (conflict) => String(conflict.page) === String(pageCoordinate)
+    ).length;
     div.textContent =
-      reviewerCopy("ui.pageName", {page: pageNumber, name: page.name ? ` · ${page.name}` : ""}) + movementSummary;
+      reviewerCopy("ui.pageName", {page: pageNumber, name: page.name ? ` · ${page.name}` : ""}) + movementSummary +
+      (undecided ? ` · ${reviewerCopy("ui.needsDecision", {count: undecided})}` : "");
     div.onclick = () => switchPage(index);
     pageList.appendChild(div);
   });
@@ -892,7 +980,8 @@ function renderMmrRows() {
     if (state.baseSpan > 1) status = window.ReviewStrings.ui.baseMmr;
     if (state.manualOp === "set_measure_span") status = window.ReviewStrings.feedback.stagedSpan;
     if (state.manualOp === "suppress") status = window.ReviewStrings.feedback.stagedSuppression;
-    div.textContent = reviewerCopy("ui.mmrRow", {system: displayIndex(measure.system), measure: displayIndex(measure.measure), base: state.baseSpan, effective: state.effectiveSpan, status});
+    if (state.pending) status = window.ReviewStrings.ui.pendingStatus;
+    div.textContent = reviewerCopy("ui.mmrRow", {system: displayIndex(measure.system), measure: displayIndex(measure.measure), base: state.pending ? "?" : state.baseSpan, effective: state.pending ? "?" : state.effectiveSpan, status});
     div.onclick = () => selectMeasure(measure);
     itemList.appendChild(div);
   });
@@ -1064,7 +1153,22 @@ function currentReason() {
 
 function removeManualMmrForSelected(pageItems) {
   const key = selectedMeasureKey();
-  return pageItems.filter((item) => measureKey(item.page, item.system, item.measure) !== key);
+  return pageItems.filter((item) => itemTargetKey(item) !== key);
+}
+
+// Original positions stay in the saved format. A measure of a corrected layout is
+// recorded by its box, so it can never be read as an original position.
+function mmrItemFor(measure, op, span, reason) {
+  const item = {op, page: pageValue()};
+  if (layout?.structure_changed) {
+    item.target = {bbox: measure.bbox.slice(), system: measure.system, measure: measure.measure};
+  } else {
+    item.system = measure.system;
+    item.measure = measure.measure;
+  }
+  item.reason = reason;
+  if (op === "set_measure_span") item.measure_span = span;
+  return item;
 }
 
 function addMovementBoundaryAfterSelected() {
@@ -1102,26 +1206,22 @@ function addCorrectionItem() {
   const page = pageValue();
   let item = null;
 
+  if ((type === "mmr_measure_span" || type === "measure_construction") && layoutStatus !== "ready") {
+    saveStatus.textContent = reviewerCopy("ui.layoutBlocked");
+    return;
+  }
+
   if (type === "mmr_measure_span") {
     if (!selectedMeasure) {
       saveStatus.textContent = reviewerCopy("selectMeasure");
       return;
     }
-    item = {
-      op,
-      page,
-      system: selectedMeasure.system,
-      measure: selectedMeasure.measure,
-      reason: currentReason(),
-    };
-    if (op === "set_measure_span") {
-      const span = parseInt(measureSpanInput.value, 10);
-      if (!Number.isFinite(span) || span < 1) {
-        saveStatus.textContent = reviewerCopy("invalidSpan");
-        return;
-      }
-      item.measure_span = span;
+    const span = parseInt(measureSpanInput.value, 10);
+    if (op === "set_measure_span" && (!Number.isFinite(span) || span < 1)) {
+      saveStatus.textContent = reviewerCopy("invalidSpan");
+      return;
     }
+    item = mmrItemFor(selectedMeasure, op, span, currentReason());
     replaceItemsForCurrentPage(type, removeManualMmrForSelected(itemsForCurrentPage(type)).concat([item]));
     setDirty(type, true);
     renderItems();
@@ -1211,6 +1311,10 @@ function addCorrectionItem() {
   }
 
   if (type === "measure_construction") {
+    if (layout?.structure_changed) {
+      saveStatus.textContent = reviewerCopy("ui.forceBlockedOnEdited");
+      return;
+    }
     if (!selectedMeasure) {
       saveStatus.textContent = reviewerCopy("selectInterval");
       return;
@@ -1228,8 +1332,13 @@ function addCorrectionItem() {
   const pageItems = itemsForCurrentPage(type);
   pageItems.push(item);
   replaceItemsForCurrentPage(type, pageItems);
-  setDirty(type, true);
   selectedItemIndex = pageItems.length - 1;
+  if (type === "barline_construction") {
+    draftBBox = null;
+    commitBarlineChange();
+    return;
+  }
+  setDirty(type, true);
   renderItems();
   updateSelectionMeta();
   draw();
@@ -1239,6 +1348,10 @@ function addCorrectionItem() {
 function deleteSelectedItem() {
   const type = currentType();
   if (type === "mmr_measure_span" && selectedMeasure) {
+    if (layoutStatus !== "ready") {
+      saveStatus.textContent = reviewerCopy("ui.layoutBlocked");
+      return;
+    }
     replaceItemsForCurrentPage(type, removeManualMmrForSelected(itemsForCurrentPage(type)));
     setDirty(type, true);
     renderItems();
@@ -1253,6 +1366,10 @@ function deleteSelectedItem() {
   invalidateProvisionalNumbering();
   selectedItemIndex = null;
   replaceItemsForCurrentPage(type, pageItems);
+  if (type === "barline_construction") {
+    commitBarlineChange();
+    return;
+  }
   if (type !== "movement_boundary") setDirty(type, true);
   updateSelectionMeta();
   renderItems();
@@ -1297,7 +1414,7 @@ function loadCorrections() {
 }
 
 function loadNumbering(path) {
-  measures = [];
+  sourceMeasures = [];
   resolvedMovementBoundaries = [];
   if (!path) return Promise.resolve();
   return fetchJSON(`/api/template?path=${encodeURIComponent(path)}`).then((data) => {
@@ -1318,7 +1435,7 @@ function loadNumbering(path) {
       (system.measures || []).forEach((measure, measureIndex) => {
         const bbox = measure.bbox || measure.measure_bbox || measure.bounds;
         if (!Array.isArray(bbox) || bbox.length !== 4) return;
-        measures.push({
+        sourceMeasures.push({
           bbox: bbox.map((value) => Math.round(value)),
           number: measure.number,
           system: system.index ?? system.system ?? systemIndex,
@@ -1343,11 +1460,11 @@ function mmrPathFromPage(page) {
 }
 
 function loadMmr(path) {
-  baseMmrOverrides = [];
+  sourceMmrOverrides = [];
   if (!path) return Promise.resolve();
   return fetchJSON(`/api/template?path=${encodeURIComponent(path)}`)
     .then((data) => {
-      baseMmrOverrides = normalizeMmrRecords(data)
+      sourceMmrOverrides = normalizeMmrRecords(data)
         .filter((item) => item && item.system !== undefined && item.measure !== undefined)
         .map((item) => ({
           ...item,
@@ -1358,7 +1475,7 @@ function loadMmr(path) {
         }));
     })
     .catch((error) => {
-      baseMmrOverrides = [];
+      sourceMmrOverrides = [];
       saveStatus.textContent = reviewerCopy("ui.baseLoadFailed", {error: error.message});
     });
 }
@@ -1395,18 +1512,322 @@ function loadMovementEvidence(path) {
 }
 
 function loadBarlines(path) {
-  barlines = [];
+  sourceBarlines = [];
   if (!path) return Promise.resolve();
   return fetchJSON(`/api/boxes?path=${encodeURIComponent(path)}`)
     .then((data) => {
-      barlines = (data.boxes || [])
+      sourceBarlines = (data.boxes || [])
         .map((item) => item.bbox || item.barline_location || item)
         .filter((box) => Array.isArray(box) && box.length === 4)
         .map((box) => ({ bbox: box.map((value) => Math.round(value)) }));
     })
     .catch(() => {
-      barlines = [];
+      sourceBarlines = [];
     });
+}
+
+// A layout view is needed once barline corrections exist, and for any item recorded
+// against one even after those corrections were undone.
+function needsLayout() {
+  return itemsForCurrentPage("barline_construction").length > 0 ||
+    itemsForCurrentPage("mmr_measure_span").some((item) => item.target);
+}
+
+function applyLayout(view) {
+  const selectedBox = selectedMeasure?.bbox;
+  const selectedBarlineBox = selectedBarline?.bbox;
+  layout = view;
+  itemTargets = new Map();
+  highlightedBox = null;
+  if (view) {
+    measures = view.measures.map((measure) => ({
+      bbox: measure.bbox,
+      system: measure.system,
+      measure: measure.measure,
+      movementSystem: measure.source_system,
+    }));
+    barlines = view.barlines.map((bbox) => ({bbox}));
+    baseMmrOverrides = view.measures
+      .filter((measure) => measure.auto)
+      .map((measure) => ({
+        page: view.page,
+        system: measure.system,
+        measure: measure.measure,
+        ...(measure.auto.state === "pending" ? {pending: true} : {skip: measure.auto.skip}),
+      }));
+  } else {
+    measures = sourceMeasures;
+    barlines = sourceBarlines;
+    baseMmrOverrides = sourceMmrOverrides;
+    pageConflicts = [];
+  }
+  // A selection survives only on an identical box.
+  selectedMeasure = selectedBox
+    ? measures.find((measure) => sameBox(measure.bbox, selectedBox)) || null
+    : null;
+  selectedBarline = selectedBarlineBox
+    ? barlines.find((barline) => sameBox(barline.bbox, selectedBarlineBox)) || null
+    : null;
+}
+
+window.reviewUndecidedCount = () => knownConflicts.length;
+
+function setPageConflicts(page, conflicts) {
+  knownConflicts = knownConflicts
+    .filter((conflict) => String(conflict.page) !== String(page))
+    .concat(conflicts);
+}
+
+function renderLayoutChange() {
+  updateControlState();
+  renderLayoutNotice();
+  renderConflicts();
+  renderPageList();
+}
+
+async function refreshLayout() {
+  const requestId = ++layoutRequestId;
+  const page = pageValue();
+  const isCurrent = () => requestId === layoutRequestId && String(page) === String(pageValue());
+  if (!needsLayout()) {
+    applyLayout(null);
+    setPageConflicts(page, []);
+    layoutStatus = "ready";
+    renderLayoutChange();
+    return;
+  }
+  const items = {
+    mmr_measure_span: itemsForCurrentPage("mmr_measure_span"),
+    measure_construction: itemsForCurrentPage("measure_construction"),
+  };
+  layoutStatus = "loading";
+  addItemBtn.disabled = currentType() !== "barline_construction" && currentType() !== "movement_boundary";
+  renderLayoutNotice();
+  try {
+    const response = await fetch("/api/structure", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({page, items}),
+    });
+    if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+    const view = await response.json();
+    if (!isCurrent()) return;
+    applyLayout(view);
+    Object.entries(items).forEach(([type, list]) => {
+      list.forEach((item, index) => itemTargets.set(JSON.stringify(item), view.targets[type][index]));
+    });
+    pageConflicts = view.conflicts;
+    setPageConflicts(page, view.conflicts);
+    layoutStatus = "ready";
+  } catch (error) {
+    if (!isCurrent()) return;
+    layoutStatus = "failed";
+    layoutError = error.message;
+  }
+  renderLayoutChange();
+}
+
+// Barline changes decide where measures are, so they are saved as they are made and the
+// measure boxes follow the saved result.
+function commitBarlineChange() {
+  layoutRequestId += 1; // an in-flight view describes an older layout
+  layoutStatus = "stale";
+  selectedMeasure = null;
+  setDirty("barline_construction", true);
+  renderItems();
+  updateSelectionMeta();
+  renderLayoutNotice();
+  draw();
+  saveStatus.textContent = reviewerCopy("ui.barlineSaving");
+  saveCorrectionTypes(["barline_construction"])
+    .then(() => layoutRefresh)
+    .then(() => {
+      if (layoutStatus !== "ready") return;
+      saveStatus.textContent = pageConflicts.length
+        ? reviewerCopy("ui.barlineAppliedConflicts", {count: pageConflicts.length})
+        : reviewerCopy("ui.barlineApplied");
+      if (pageConflicts.length) {
+        document.getElementById("conflictPanel").scrollIntoView({block: "nearest"});
+      }
+    })
+    .catch(() => {}); // saveCorrectionTypes reports the failure; the layout stays stale
+}
+
+function renderLayoutNotice() {
+  const notice = document.getElementById("layoutNotice");
+  const copy = window.ReviewStrings.ui;
+  let message = "";
+  if (layoutStatus === "loading") message = copy.layoutUpdating;
+  else if (layoutStatus === "stale") message = copy.layoutStale;
+  else if (layoutStatus === "failed") message = reviewerCopy("ui.layoutFailed", {error: layoutError});
+  else if (layout?.structure_changed) message = copy.layoutCorrected;
+  notice.textContent = message;
+  notice.hidden = !message;
+}
+
+function conflictChange(item) {
+  if (!item) return "";
+  if (item.op === "set_measure_span") return reviewerCopy("conflicts.span", {span: item.measure_span});
+  if (item.op === "suppress") return window.ReviewStrings.conflicts.suppress;
+  return window.ReviewStrings.conflicts.force;
+}
+
+function conflictPageNumber(page) {
+  return displayPageNumberFor(pages.find((entry) => String(entry.page) === String(page)), page);
+}
+
+// The affected measures as labelled on the score when known (see conflict_position),
+// otherwise the position the correction was recorded at.
+function conflictLocation(conflict) {
+  const candidates = conflict.candidates || [];
+  const affected = candidates.length && new Set(candidates.map((entry) => entry.system)).size === 1;
+  const location = affected ? candidates[0] : conflict.location || {};
+  const numbers = affected ? candidates.map((entry) => entry.measure) : [location.measure];
+  const first = Math.min(...numbers);
+  const last = Math.max(...numbers);
+  let key = first === last ? "conflicts.location" : "conflicts.rangeLocation";
+  if (location.measure === null || location.measure === undefined) key = "conflicts.systemLocation";
+  return reviewerCopy(key, {
+    page: conflict.page_number,
+    system: displayIndex(location.system),
+    measure: displayIndex(first),
+    last: displayIndex(last),
+  });
+}
+
+// Other corrections that currently claim a candidate measure and would be replaced.
+function claimantsOf(candidate, conflict) {
+  const key = measureKey(pageValue(), candidate.system, candidate.measure);
+  const duplicates = pageConflicts
+    .filter((other) => other.kind === "duplicate" &&
+      other.candidates.some((entry) => sameBox(entry.bbox, candidate.bbox)))
+    .map((other) => JSON.stringify(other.item));
+  const own = JSON.stringify(conflict.item);
+  return itemsForCurrentPage("mmr_measure_span").filter((item) => {
+    const identity = JSON.stringify(item);
+    return identity !== own && (itemTargetKey(item) === key || duplicates.includes(identity));
+  });
+}
+
+// Apply an undecided correction to the chosen measure, or remove it (no candidate).
+function resolveConflict(conflict, candidate) {
+  if (layoutStatus !== "ready") {
+    saveStatus.textContent = reviewerCopy("ui.layoutBlocked");
+    return;
+  }
+  const type = conflict.correction_type;
+  const identity = JSON.stringify(conflict.item);
+  const current = itemsForCurrentPage(type);
+  if (!current.some((item) => JSON.stringify(item) === identity)) {
+    layoutRefresh = refreshLayout();
+    return;
+  }
+  let remaining = current.filter((item) => JSON.stringify(item) !== identity);
+  if (candidate) {
+    const measure = measures.find(
+      (entry) => entry.system === candidate.system && entry.measure === candidate.measure
+    );
+    if (!measure) return;
+    const replaced = claimantsOf(candidate, conflict).map((item) => JSON.stringify(item));
+    remaining = remaining.filter((item) => !replaced.includes(JSON.stringify(item)));
+    remaining.push(mmrItemFor(measure, conflict.item.op, conflict.item.measure_span, conflict.item.reason));
+    selectedMeasure = measure;
+  }
+  replaceItemsForCurrentPage(type, remaining);
+  selectedItemIndex = null;
+  highlightedBox = null;
+  layoutStatus = "loading"; // one decision at a time
+  setDirty(type, true);
+  renderItems();
+  updateSelectionMeta();
+  draw();
+  saveCorrectionTypes([type])
+    .then(() => layoutRefresh)
+    .then(() => {
+      saveStatus.textContent = reviewerCopy("ui.conflictSaved");
+    })
+    .catch(() => {
+      layoutStatus = "ready";
+      renderLayoutChange();
+    });
+}
+
+function conflictButton(label, onClick, box) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn";
+  button.textContent = label;
+  button.onclick = () => {
+    releaseTransientInteraction();
+    onClick();
+  };
+  if (box) {
+    const highlight = (value) => () => {
+      highlightedBox = value;
+      draw();
+    };
+    button.onmouseenter = button.onfocus = highlight(box);
+    button.onmouseleave = button.onblur = highlight(null);
+  }
+  return button;
+}
+
+function conflictCard(conflict) {
+  const copy = window.ReviewStrings.conflicts;
+  const card = document.createElement("div");
+  card.className = "conflict-card";
+  const line = (text, className) => {
+    const element = document.createElement(className === "title" ? "strong" : "p");
+    element.textContent = text;
+    card.appendChild(element);
+  };
+  line(conflictLocation(conflict), "title");
+  line(copy.kinds[conflict.kind] || copy.kinds.changed);
+  if (conflict.item) line(reviewerCopy("conflicts.recorded", {change: conflictChange(conflict.item)}));
+  const editable = conflict.item && conflict.correction_type === "mmr_measure_span";
+  if (editable) {
+    line(conflict.candidates.length ? copy.choose : copy.chooseOnScore);
+    conflict.candidates.forEach((candidate) => {
+      const values = {
+        system: displayIndex(candidate.system),
+        measure: displayIndex(candidate.measure),
+        change: conflictChange(conflict.item),
+      };
+      const key = claimantsOf(candidate, conflict).length ? "conflicts.replaceHere" : "conflicts.setHere";
+      card.appendChild(conflictButton(
+        reviewerCopy(key, values), () => resolveConflict(conflict, candidate), candidate.bbox
+      ));
+    });
+  } else {
+    line(conflict.item ? copy.removeOrUndo : conflict.kind === "automatic" ? copy.automaticHint : copy.undoOnly);
+  }
+  if (conflict.item) {
+    card.appendChild(conflictButton(copy.remove, () => resolveConflict(conflict, null)));
+  }
+  return card;
+}
+
+function renderConflicts() {
+  const panel = document.getElementById("conflictPanel");
+  const list = document.getElementById("conflictList");
+  list.replaceChildren();
+  const here = pageConflicts;
+  const elsewhere = new Map();
+  knownConflicts
+    .filter((conflict) => String(conflict.page) !== String(pageValue()))
+    .forEach((conflict) => {
+      elsewhere.set(String(conflict.page), (elsewhere.get(String(conflict.page)) || []).concat([conflict]));
+    });
+  panel.hidden = !here.length && !elsewhere.size;
+  window.reviewApplyResult?.refresh();
+  here.forEach((conflict) => list.appendChild(conflictCard(conflict)));
+  elsewhere.forEach((conflicts, page) => {
+    const index = pages.findIndex((entry) => String(entry.page) === page);
+    list.appendChild(conflictButton(
+      reviewerCopy("conflicts.openPage", {page: conflictPageNumber(page), count: conflicts.length}),
+      () => switchPage(index)
+    ));
+  });
 }
 
 function selectMeasure(measure) {
@@ -1414,10 +1835,12 @@ function selectMeasure(measure) {
   selectedBarline = null;
   selectedItemIndex = null;
   const state = effectiveMmrState(measure);
-  measureSpanInput.value = String(state.effectiveSpan || state.baseSpan || 1);
+  // An unread rest count is entered explicitly, never prefilled as one measure.
+  measureSpanInput.value = state.pending ? "" : String(state.effectiveSpan || state.baseSpan || 1);
   if (currentType() === "movement_boundary") {
-    selectedMovementSystem = measure.system;
-    movementSystemInput.value = String(displayIndex(measure.system));
+    selectedMovementSystem = movementSystemOf(measure);
+    movementSystemInput.value =
+      selectedMovementSystem === null ? "" : String(displayIndex(selectedMovementSystem));
   }
   updateSelectionMeta();
   renderItems();
@@ -1432,6 +1855,15 @@ function loadPage() {
   selectedMovementSystem = null;
   draftBBox = null;
   saveStatus.textContent = "";
+  layoutRequestId += 1;
+  layoutStatus = "loading";
+  layout = null;
+  measures = [];
+  barlines = [];
+  baseMmrOverrides = [];
+  pageConflicts = [];
+  itemTargets = new Map();
+  highlightedBox = null;
   pageMeta.textContent = reviewerCopy("ui.pageName", {page: displayPageNumber(), name: currentPage.name ? ` · ${currentPage.name}` : ""});
 
   image.onload = () => {
@@ -1447,8 +1879,12 @@ function loadPage() {
     loadMovementEvidence(currentPage.movement_boundary_evidence),
     loadCorrections(),
   ]).then(() => {
-    updateControlState();
-    renderPageList();
+    measures = sourceMeasures;
+    barlines = sourceBarlines;
+    baseMmrOverrides = sourceMmrOverrides;
+    layoutRefresh = refreshLayout();
+    return layoutRefresh;
+  }).then(() => {
     if (movementAfterPageJump && movementAfterPageJump.targetIndex === currentIndex) {
       const after = movementAfterPageJump;
       const firstSystem = movementSystemsOnPage()[0];
@@ -1609,7 +2045,7 @@ function navigateScoreTarget(direction) {
     selectedBarline = null;
     selectedItemIndex = null;
     const state = effectiveMmrState(selectedMeasure);
-    measureSpanInput.value = String(state.effectiveSpan || state.baseSpan || 1);
+    measureSpanInput.value = state.pending ? "" : String(state.effectiveSpan || state.baseSpan || 1);
   }
   updateSelectionMeta();
   renderItems();
@@ -1712,6 +2148,8 @@ window.addEventListener("review-language-changed", () => {
   OPS = window.ReviewStrings.operations;
   updateOps(true);
   if (!currentPage) return;
+  renderLayoutNotice();
+  renderConflicts();
   pageMeta.textContent = reviewerCopy("ui.pageName", {page: displayPageNumber(), name: currentPage.name ? ` · ${currentPage.name}` : ""});
   renderItems();
   updateSelectionMeta();
@@ -1736,6 +2174,33 @@ fitPageBtn.onclick = () => {
 };
 previousPageBtn.onclick = () => switchPage(Math.max(0, currentIndex - 1));
 nextPageBtn.onclick = () => switchPage(Math.min(pages.length - 1, currentIndex + 1));
+function showBlockingConflicts(conflicts, messageKey) {
+  knownConflicts = conflicts;
+  renderConflicts();
+  renderPageList();
+  saveStatus.textContent = reviewerCopy(messageKey, {count: conflicts.length});
+  if (conflicts.some((conflict) => String(conflict.page) === String(pageValue()))) {
+    layoutRefresh = refreshLayout();
+  }
+  document.getElementById("conflictPanel").scrollIntoView({block: "nearest"});
+}
+
+window.addEventListener("review-correction-conflicts", (event) => {
+  showBlockingConflicts(event.detail.conflicts, "ui.applyBlocked");
+});
+
+window.addEventListener("review-corrections-recorded", (event) => {
+  const {page, type, items} = event.detail || {};
+  if (!currentPage || String(page) !== String(pageValue())) return;
+  if (type === "barline_construction") {
+    // A newer, still unsaved barline edit keeps the layout stale.
+    if (JSON.stringify(items) !== JSON.stringify(itemsForCurrentPage(type))) return;
+  } else if (layoutStatus === "stale" || (!layout && !needsLayout())) {
+    return;
+  }
+  layoutRefresh = refreshLayout();
+});
+
 previewNumbersBtn.onclick = async () => {
   if (provisionalNumberingVisible) {
     invalidateProvisionalNumbering();
@@ -1761,7 +2226,13 @@ previewNumbersBtn.onclick = async () => {
     if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
     const result = await response.json();
     if (!isCurrentRequest()) return;
+    if (result.status === "blocked") {
+      showBlockingConflicts(result.conflicts, "ui.previewBlocked");
+      return;
+    }
     provisionalNumbering.clear();
+    knownConflicts = [];
+    previewMeasures = result.pages || [];
     (result.pages || []).forEach((page) => {
       provisionalNumbering.set(
         String(page.page),
@@ -1771,6 +2242,7 @@ previewNumbersBtn.onclick = async () => {
     provisionalNumberingVisible = true;
     previewNumbersBtn.setAttribute("aria-pressed", "true");
     saveStatus.textContent = reviewerCopy("ui.previewReady");
+    renderItems();
     draw();
   } catch (error) {
     if (!isCurrentRequest()) return;

@@ -211,6 +211,11 @@ Typical correction flow for MMR/barline/measure corrections:
 4. Clear the edit if the pending change is not wanted.
 5. Use **Save this page** to record these correction types.
 
+Barline edits are the exception: adding or removing one saves it at once and redraws the measure
+boxes and barlines for the corrected layout. Rest counts can then be set on the new boxes.
+Corrections that no longer match one measure are listed for a decision; see
+[Corrected layout and correction targets](../contracts/USER_CORRECTION_BOUNDARY.md#corrected-layout-and-correction-targets).
+
 Movement-boundary review is deliberately simpler: select a system, confirm
 **boundary** or **no boundary**, and the decision is saved immediately. After
 all suggested boundaries are reviewed, use **Finish movement review** to create
@@ -219,7 +224,8 @@ evidence, this resolution is saved with each decision and no separate finish ste
 
 Visible Page / System / Measure identifiers are **1-based** for reviewer readability. Persisted
 correction targets keep the existing internal **0-based** indices; the GUI must not translate the
-saved schema.
+saved schema. A measure of a barline-corrected layout is saved as a `target` box instead of
+original positions.
 
 Canvas navigation:
 
@@ -243,8 +249,9 @@ recorded**, **Correction recorded**, **No corrected result yet**, **Corrected re
 attention**. The package summary uses **Review has different correction states** when its pages or
 correction types do not share one state.
 
-MMR measure-span, measure-construction, and barline edits stay pending until the reviewer records
-them. Movement decisions become recorded as soon as the reviewer confirms a boundary or no
+MMR measure-span and measure-construction edits stay pending until the reviewer records them.
+Barline edits are recorded as soon as they are made, and stay pending only if saving fails.
+Movement decisions become recorded as soon as the reviewer confirms a boundary or no
 boundary; they do not have a separate record action. The finalized movement-boundary input is also
 part of the correction identity.
 
@@ -344,6 +351,9 @@ The helper:
    verbatim when its start number is still valid;
 9. when `--generate-final-pdf` is set, renders the corrected final PDF from the corrected final
    numbering.
+
+If a saved correction cannot be matched to one corrected measure, the helper stops before step 7
+and reports it; nothing is applied to a guessed measure.
 
 For a removed barline, the selective MMR boundary is the two reviewed measures touching that
 barline and the merged corrected measure. For an added barline, it is the reviewed measure being

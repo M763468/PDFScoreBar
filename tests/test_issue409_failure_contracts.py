@@ -570,6 +570,7 @@ def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, j
         JobRequest(
             input={"kind": "local_path", "reference": PRIVATE_INPUT_NAME},
             output_profile=OutputProfile.FINAL,
+            caller_reference="private caller reference",
         ),
         on_progress=events.append,
     )
@@ -634,37 +635,39 @@ def test_unwritable_failure_record_keeps_result_and_cleanup(
     expected, expected_events, expected_package = _recorded_failure(tmp_path / "ok", **options)
     assert (expected_package / "failure_record.json").is_file()
     broken_package = tmp_path / "broken/artifacts/failed-job"
-    temporary = broken_package / ".failure_record.json.tmp"
     attempted = []
 
     def disk_full():
         attempted.append(broken_step)
         raise OSError(errno.ENOSPC, "synthetic disk full")
 
-    original_mkdir, original_write, original_replace = Path.mkdir, Path.write_text, Path.replace
+    original_mkdir, original_dump, original_replace = Path.mkdir, json.dump, Path.replace
+
+    def is_record_temporary(path):
+        return path.parent == broken_package and path.name.startswith(".failure_record.json.")
 
     def mkdir(path, *args, **kwargs):
         if path == broken_package:
             disk_full()
         return original_mkdir(path, *args, **kwargs)
 
-    def write_text(path, data, *args, **kwargs):
-        if path == temporary:
-            original_write(path, data[:5], *args, **kwargs)
+    def dump(value, handle, *args, **kwargs):
+        if is_record_temporary(Path(handle.name)):
+            handle.write('{"job')
             disk_full()
-        return original_write(path, data, *args, **kwargs)
+        return original_dump(value, handle, *args, **kwargs)
 
     def replace(path, target):
-        if path == temporary:
+        if is_record_temporary(path):
             disk_full()
         return original_replace(path, target)
 
-    name, fake = {
-        "mkdir": ("mkdir", mkdir),
-        "write": ("write_text", write_text),
-        "replace": ("replace", replace),
+    owner, name, fake = {
+        "mkdir": (Path, "mkdir", mkdir),
+        "write": (json, "dump", dump),
+        "replace": (Path, "replace", replace),
     }[broken_step]
-    monkeypatch.setattr(Path, name, fake)
+    monkeypatch.setattr(owner, name, fake)
     result, events, package = _recorded_failure(tmp_path / "broken", **options)
 
     assert attempted == [broken_step] and package == broken_package
@@ -687,6 +690,33 @@ def test_disk_full_job_writes_no_failure_record(tmp_path):
 
     assert result.failure.code == "disk_capacity_exhausted"
     assert not list(package.iterdir())
+
+
+def test_reexecution_uses_a_separate_failure_record(tmp_path):
+    first, _, first_package = _recorded_failure(tmp_path, fail_at="pipeline", job_id="first-job")
+    record = first_package / "failure_record.json"
+    first_record = record.read_bytes()
+
+    second, _, second_package = _recorded_failure(tmp_path, fail_at="pipeline", job_id="second-job")
+
+    assert first.caller_reference == second.caller_reference
+    assert record.read_bytes() == first_record
+    assert json.loads(first_record)["job_id"] == first.job_id
+    assert (
+        json.loads((second_package / "failure_record.json").read_bytes())["job_id"] == second.job_id
+    )
+
+
+def test_failure_record_leaves_existing_temporary_file_untouched(tmp_path):
+    package = tmp_path / "artifacts/failed-job"
+    package.mkdir(parents=True)
+    existing = package / ".failure_record.json.tmp"
+    existing.write_text("existing contents", encoding="utf-8")
+
+    _recorded_failure(tmp_path, fail_at="preflight", invalid_pdf=True)
+
+    assert existing.read_text(encoding="utf-8") == "existing contents"
+    assert {path.name for path in package.iterdir()} == {existing.name, "failure_record.json"}
 
 
 def test_failure_record_is_not_written_through_job_folder_symlink(tmp_path):

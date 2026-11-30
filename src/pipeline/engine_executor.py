@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import uuid
 from copy import deepcopy
 from pathlib import Path
@@ -184,12 +185,23 @@ def _write_failure_record(
         }
         created = not package_root.exists()
         package_root.mkdir(parents=True, exist_ok=True)
-        temporary = package_root / f".{FAILURE_RECORD_NAME}.tmp"
+        temporary = None
         try:
-            temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=package_root,
+                prefix=f".{FAILURE_RECORD_NAME}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                json.dump(record, handle, indent=2)
+                handle.write("\n")
             temporary.replace(package_root / FAILURE_RECORD_NAME)
         finally:
-            temporary.unlink(missing_ok=True)
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
     except Exception:
         if created:
             with contextlib.suppress(OSError):

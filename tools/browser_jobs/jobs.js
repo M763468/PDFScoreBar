@@ -15,6 +15,9 @@ const copy = {
     pagesError: "Enter positive page numbers separated by commas", busy: "Wait for a job to finish",
     page: "Page",
     warning: "Warning",
+    diagnostics: "Diagnostics saved in the results folder:",
+    diagnosticsHelp: "See “Investigate a failed job” in the user guide.",
+    noDiagnostics: "No diagnostic file was saved for this job. Check the launcher terminal output.",
     stages: {
       job: "Starting job", input_validation: "Checking input", pdf_render: "Rendering PDF",
       score_detection: "Detecting score features", measure_construction: "Building measures",
@@ -43,6 +46,9 @@ const copy = {
     pagesError: "正のページ番号をカンマで区切って入力してください", busy: "実行中のジョブが終わるまでお待ちください",
     page: "ページ",
     warning: "警告",
+    diagnostics: "診断情報の保存先（結果フォルダー内）：",
+    diagnosticsHelp: "確認方法はユーザーガイドの「失敗したジョブを調べる」を参照してください。",
+    noDiagnostics: "このジョブの診断ファイルは保存されていません。起動した端末の出力を確認してください。",
     stages: {
       job: "開始処理", input_validation: "入力を検証", pdf_render: "PDFを画像化",
       score_detection: "楽譜を認識", measure_construction: "小節を構成",
@@ -99,6 +105,14 @@ function render() {
       status.textContent += " · " + (text.errors[code] || code);
     }
     row.append(name, identity, status);
+    if (job.status === "failed") {
+      const diagnostics = document.createElement("p");
+      const saved = (job.diagnostics || []).map(item => job.id + "/" + item);
+      diagnostics.textContent = saved.length
+        ? text.diagnostics + " " + saved.join(", ") + " — " + text.diagnosticsHelp
+        : text.noDiagnostics;
+      row.append(diagnostics);
+    }
     for (const message of job.warnings || []) {
       const warning = document.createElement("p");
       warning.setAttribute("role", "alert");

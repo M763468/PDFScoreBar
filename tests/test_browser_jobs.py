@@ -172,6 +172,30 @@ def test_interrupted_submission_and_exclusive_root(tmp_path: Path):
         jobs.close()
 
 
+def test_failed_jobs_list_only_saved_diagnostic_names(tmp_path: Path):
+    (tmp_path / "results").mkdir()
+    jobs = Jobs(tmp_path / "results")
+    try:
+        recorded, silent = "job-" + "a" * 32, "job-" + "b" * 32
+        for job_id in (recorded, silent):
+            atomic_bytes(jobs.uploads / job_id / "submission.json", b'{"filename":"score.pdf"}')
+            atomic_bytes(jobs.uploads / job_id / "failed", b"")
+        atomic_bytes(jobs.root / recorded / "failure_record.json", b"{}")
+        atomic_bytes(jobs.root / recorded / "failure_logs/runs/pipeline.log", b"private")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (jobs.root / silent).mkdir()
+        (jobs.root / silent / "failure_logs").symlink_to(outside, target_is_directory=True)
+
+        listed = {job["id"]: job for job in jobs.list()}
+
+        assert listed[recorded]["diagnostics"] == ["failure_record.json", "failure_logs"]
+        assert listed[silent]["diagnostics"] == []
+        assert str(tmp_path) not in json.dumps(listed)
+    finally:
+        jobs.close()
+
+
 def test_corrupt_saved_jobs_do_not_break_listing_or_revisits(local_app):
     jobs, origin, request, _, release = local_app
     release.set()

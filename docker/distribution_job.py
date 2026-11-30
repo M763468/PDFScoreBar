@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from src.pipeline.engine_contract import JobRequest, JobResult, JobStatus, OutputProfile
-from src.pipeline.engine_executor import PipelineJobExecutor
+from src.pipeline.engine_executor import PipelineJobExecutor, record_publication_failure
 from tools.review_correction.history import atomic_bytes
 
 
@@ -172,19 +172,26 @@ def run_local_job(
     output = output_root / result.job_id
     if output.is_symlink() or output.resolve().parent != output_root:
         raise ValueError("Job result directory must stay inside the output root")
-    if result.status in {JobStatus.SUCCEEDED, JobStatus.REVIEW_REQUIRED}:
-        sha = prepare_local_review(output)
-        result = replace(
-            result,
-            artifacts=tuple(
-                replace(artifact, sha256=sha)
-                if artifact.reference == "review/manual_correction_input.json"
-                else artifact
-                for artifact in result.artifacts
-            ),
-        )
-    output.mkdir(parents=True, exist_ok=True)
-    atomic_bytes(output / "result.json", (result.to_json() + "\n").encode("utf-8"))
+    ready = result.status in {JobStatus.SUCCEEDED, JobStatus.REVIEW_REQUIRED}
+    try:
+        if ready:
+            sha = prepare_local_review(output)
+            result = replace(
+                result,
+                artifacts=tuple(
+                    replace(artifact, sha256=sha)
+                    if artifact.reference == "review/manual_correction_input.json"
+                    else artifact
+                    for artifact in result.artifacts
+                ),
+            )
+        output.mkdir(parents=True, exist_ok=True)
+        atomic_bytes(output / "result.json", (result.to_json() + "\n").encode("utf-8"))
+    except Exception as exc:
+        # A failed attempt already has the engine's own record; keep that one.
+        if ready:
+            record_publication_failure(output, job_id=result.job_id, exc=exc)
+        raise
     return result
 
 

@@ -17,6 +17,7 @@ from uuid import uuid4
 from docker.distribution_job import _windows_job_id, run_local_job
 from src.common.file_lock import lock_exclusive_nonblocking, open_lock_file
 from src.pipeline.engine_contract import JobResult, JobStatus
+from src.pipeline.engine_executor import FAILURE_LOGS_NAME, FAILURE_RECORD_NAME
 from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
 from tools.review_correction.history import atomic_bytes, encoded, now, package_path
 
@@ -24,6 +25,7 @@ JOB_ID = re.compile(r"job-[0-9a-f]{12,32}")
 READY = {JobStatus.SUCCEEDED, JobStatus.REVIEW_REQUIRED}
 MAX_BYTES = DEFAULT_JOB_SAFETY_POLICY.max_pdf_bytes
 MAX_PAGES = DEFAULT_JOB_SAFETY_POLICY.max_selected_pages
+DIAGNOSTICS = (FAILURE_RECORD_NAME, FAILURE_LOGS_NAME)
 
 
 @contextmanager
@@ -158,6 +160,12 @@ class Jobs:
                 raise ValueError("Artifact digest mismatch")
         return path
 
+    def _has(self, job_id: str, name: str) -> bool:
+        try:
+            return package_path(self.root, f"{job_id}/{name}").exists()
+        except (OSError, ValueError):
+            return False
+
     def list(self) -> list[dict]:
         ids = {
             path.name
@@ -207,5 +215,8 @@ class Jobs:
                     job["review"] = f"/jobs/{job_id}/review/"
                     if result.warnings:
                         job["warnings"] = [warning["message"] for warning in result.warnings]
+            if job["status"] == "failed":
+                # Fixed names inside the job folder only; never a local path (#546).
+                job["diagnostics"] = [name for name in DIAGNOSTICS if self._has(job_id, name)]
             jobs.append(job)
         return sorted(jobs, key=lambda job: (job["created_at"] or "", job["id"]), reverse=True)

@@ -87,6 +87,7 @@ C:\PDFScoreBar\PDFScoreBar.cmd serve
 - `setup` が失敗する：ネットワーク接続、空き容量、表示されたエラーを確認します。途中で中断した場合は通常の `setup` を再実行できます。
 - `preflight` が失敗する：GPU、ドライバー、配置先パス、空き容量を確認してエラーを管理者に伝えます。
 - ブラウザーが開かない：コマンドプロンプトの `serve` が動いているか、`http://127.0.0.1:8010/` を確認します。
+- ジョブが失敗する：ジョブ一覧に表示される `jobs\JOB_ID` 内のファイルを確認します。`failure_record.json` に失敗した段階と例外の型、`failure_logs` にログがあります。見方は[日本語ユーザーガイド（GitHub）](https://github.com/M763468/PDFScoreBar/blob/develop/docs/USER_GUIDE.ja.md#失敗したジョブを調べる)と共通です。ログにはローカルパスやファイル名が含まれるため、公開しないでください。
 - 小節番号が間違っている：補正GUIを使用します。修正できない場合は、問題のページと位置を記録して管理者へ報告します。
 
 試用中に見つかった不具合や改善要望は、管理者が [Issue #508](https://github.com/M763468/PDFScoreBar/issues/508) から追跡します。

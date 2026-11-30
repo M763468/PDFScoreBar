@@ -104,6 +104,14 @@ def test_docker_build_uses_first_party_sr_and_no_realesrgan_release() -> None:
     assert "resolve_first_party_sr" in dockerfile
 
 
+def test_docker_image_assets_are_readable_by_the_launching_user() -> None:
+    dockerfile = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    # Issue #565: materialization creates owner-only files, and jobs do not run as root.
+    materialize = dockerfile.index("src.common.model_artifacts materialize")
+    assert dockerfile.index("chmod -R a+rX /opt/pdfscore-assets") > materialize
+
+
 def test_inventory_documents_all_canonical_model_families() -> None:
     inventory = (PROJECT_ROOT / "docs" / "contracts" / "MODEL_ARTIFACT_CONTRACT.md").read_text(
         encoding="utf-8"

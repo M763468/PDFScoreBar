@@ -49,10 +49,9 @@ fails, check toolkit installation, Docker runtime configuration and daemon resta
 `docker info` cannot connect, start the daemon or resolve socket permissions using
 [Docker's Linux post-install guide](https://docs.docker.com/engine/install/linux-postinstall/).
 Membership in the `docker` group grants root-level privileges; understand that choice
-before enabling it. The launcher invokes Docker as the current user. Its containers can
-write files owned by the container user (often root), so ensure the output filesystem
-has space and that you can retain and read the resulting files; consult your administrator
-about ownership rather than recursively changing unrelated files.
+before enabling it. The launcher invokes Docker as the current user and runs its
+containers with that user's UID and GID; see [result ownership](#result-ownership).
+Ensure the output filesystem has space.
 
 These checks establish host and container access only, not PDFScoreBar compatibility.
 Build requires network access and enough disk space for image layers and models; processing
@@ -126,6 +125,45 @@ with Ctrl+C in the terminal. The results directory contains the source uploads,
 numbered PDFs, review packages, and correction history. Keep it to revisit
 past jobs. Prepared CLI jobs with a verified result in the same directory can
 also be opened from the list. The CLI commands below remain available.
+
+## Result ownership
+
+On Linux, including WSL2, files that `run`, `serve` and `review` save in the output
+directory belong to the user who started the launcher. That user can read, change, back
+up and delete corrections, history, PDFs and diagnostic files without `sudo`. Some files
+are private to their owner (mode `0600`). Start the launcher as your normal user: with
+`sudo`, the results belong to root. With rootless Docker the launcher leaves the container
+user unchanged, because that user already maps to yours. Windows ownership is managed by
+Windows and Docker Desktop.
+
+### Upgrade results saved by a root container
+
+Earlier versions ran the containers as root. Their saved corrections and history are not
+readable by a normal user, and the current launcher stops when it finds job files owned by
+another user. Migrate each results directory once:
+
+1. Rebuild the image with `python3 docker/distribution.py build`. An image built by an
+   earlier version is rejected, because its barline model was readable only by root.
+2. Stop every launcher that uses the results directory, including an earlier version.
+3. Check that the path is your PDFScoreBar results directory, then change its owner:
+
+   ```bash
+   sudo chown -R "$(id -u):$(id -g)" /absolute/path/results
+   ```
+
+   Without `sudo` access, a user who can run Docker can do the same:
+
+   ```bash
+   docker run --rm --network none -v /absolute/path/results:/results ubuntu \
+     chown -R "$(id -u):$(id -g)" /results
+   ```
+
+4. Back up the directory, for example with `cp -a /absolute/path/results /absolute/path/results.bak`.
+5. Start the launcher with the same `--output` path. Existing jobs, corrections and history
+   remain in place; their contents and layout are not converted.
+
+If an earlier version writes to the directory again, the new files belong to root and
+the ownership change must be repeated.
 
 ## Process a PDF
 
@@ -310,11 +348,43 @@ native annotations. The application does not import MSF files or infer which han
 A supplied 15-page MobileSheets annotation-only roundtrip has been checked; other
 versions/export settings and physical printing remain unverified.
 
+## Investigate a failed job
+
+A failed job keeps no numbered or partial output. Its folder, `JOB_ID` below the results
+directory, keeps what is needed to find the cause. For a failed job the browser job list
+names the files that were saved, relative to the results directory.
+
+| File in `JOB_ID/` | Content |
+| --- | --- |
+| `result.json` | Status, failure code and public message |
+| `failure_record.json` | Failed step (`stage`), interrupted progress stage (`progress_stage_id`), exception type and failure code |
+| `failure_logs/` | Pipeline and worker logs; `failure_logs/runs/JOB_ID/pipeline.log` ends with the error and its traceback |
+| `failed-source-*` | Worker diagnostics that some detection failures also save |
+
+Start with `stage` in `failure_record.json`, then read the end of `pipeline.log`. Worker
+logs are the other `*.log` files below `failure_logs/`.
+
+- A job rejected while the PDF is checked has no logs; its failure code and message state
+  the reason.
+- When a job succeeded but saving its result failed, the list shows `local_job_failed`.
+  The published files are kept, and the log is at
+  `JOB_ID/.engine-retained/runs/JOB_ID/pipeline.log`.
+- A job shown as interrupted ended without running its cleanup. Any logs remain below
+  `JOB_ID/.engine-work/`.
+- Less than 1 MiB of free space after cleanup leaves no logs or failure record, so that
+  the failed result can still be saved. Saving diagnostics is not guaranteed on a full disk.
+
+Logs contain local paths and can contain the input file name. Check them before sharing.
+You can delete a failed job's folder when you no longer need it.
+
 ## Troubleshooting and provenance
 
 - Git failure: check Git installation, repository URL, network and access; retry the clone.
 - Build failure: retain the build output; check network access and disk space.
-- Docker permission failure: check daemon/socket access and the ownership of output files.
+- Docker permission failure: check daemon/socket access and [result ownership](#result-ownership).
+- Results are not owned by the launching user, or a saved job file is not readable:
+  [migrate the results directory](#upgrade-results-saved-by-a-root-container).
+- Failed job: see [Investigate a failed job](#investigate-a-failed-job).
 - Output rejected: choose an absolute output path outside the distribution root.
 - Port occupied: choose an unused `--port` and open that port on localhost.
 - Review URL does not open: on Docker Desktop, check that the port is free on both Windows and
@@ -346,7 +416,7 @@ If the OS reports disk full (`ENOSPC`), the job fails with
 `disk_capacity_exhausted` and attempts to remove partial work/public artifacts.
 The adapter records a failed `result.json` when storage is writable after cleanup;
 a still-full or unwritable filesystem can prevent that record. Free space before
-retrying, and retain available failure output for diagnosis. Quotas and forced
+retrying, and retain available [failure diagnostics](#investigate-a-failed-job). Quotas and forced
 process-tree cancellation are deferred to a future public-service deployment.
 
 ## Distribution scope

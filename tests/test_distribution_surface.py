@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -341,6 +342,10 @@ def test_release_launcher_uses_pinned_image_and_isolated_paths(tmp_path, monkeyp
     assert f"{(tmp_path / 'output').resolve()}:/results" in calls[1]
     assert "-m" in calls[1] and "docker.distribution_job" in calls[1]
     assert "--expected-fingerprint-value" in calls[0]
+    if hasattr(os, "getuid"):
+        # #565: preflight and every job container write as the launching user.
+        for call in calls:
+            assert call[call.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     # #522: the release launcher mounts no OMR-DLN weight.
     assert not any("OMR_DLN_MODEL_PATH" in part for part in calls[1])
 
@@ -666,6 +671,100 @@ def test_local_job_does_not_persist_result_through_job_directory_symlink(tmp_pat
     with pytest.raises(ValueError, match="inside the output root"):
         distribution_job.main()
     assert not (outside / "result.json").exists()
+
+
+@pytest.mark.parametrize("failing_step", ["prepare_local_review", "atomic_bytes"])
+def test_local_job_records_publication_failure_and_keeps_output(
+    tmp_path, monkeypatch, failing_step
+):
+    from docker import distribution_job
+    from src.pipeline.engine_contract import JobStatus
+
+    output = tmp_path / "results"
+    package = output / "job-published"
+    log = package / ".engine-retained/runs/job-published/pipeline.log"
+
+    def executor_factory(**_kwargs):
+        def execute(_request, *, on_progress=None):
+            log.parent.mkdir(parents=True)
+            log.write_text("pipeline\n")
+            (package / "final").mkdir()
+            return SimpleNamespace(
+                job_id="job-published",
+                status=JobStatus.SUCCEEDED,
+                artifacts=(),
+                to_json=lambda: "{}",
+            )
+
+        return execute
+
+    def fail(*_args, **_kwargs):
+        raise OSError("synthetic publication failure")
+
+    monkeypatch.setattr(distribution_job, "prepare_local_review", lambda _package: "sha")
+    monkeypatch.setattr(distribution_job, "replace", lambda result, **_changes: result)
+    monkeypatch.setattr(distribution_job, "atomic_bytes", lambda *_args: None)
+    monkeypatch.setattr(distribution_job, failing_step, fail)
+    with pytest.raises(OSError, match="synthetic publication failure"):
+        distribution_job.run_local_job(
+            tmp_path / "score.pdf", output, executor_factory=executor_factory
+        )
+
+    record = json.loads((package / "failure_record.json").read_text())
+    assert record["stage"] == "local_publication" and record["exception_type"] == "OSError"
+    assert str(tmp_path) not in json.dumps(record)
+    assert "synthetic publication failure" in log.read_text()
+    assert (package / "final").is_dir() and log.read_text().startswith("pipeline\n")
+
+
+@pytest.mark.parametrize(
+    ("security_options", "expected"),
+    [('["name=seccomp,profile=builtin"]', True), ('["name=rootless"]', False)],
+)
+def test_launcher_runs_containers_as_launching_user(monkeypatch, security_options, expected):
+    from docker import distribution
+
+    monkeypatch.setattr(distribution, "capture", lambda _command: security_options)
+    monkeypatch.setattr(distribution.os, "getuid", lambda: 1234, raising=False)
+    monkeypatch.setattr(distribution.os, "getgid", lambda: 5678, raising=False)
+    arguments = distribution.container_user_arguments()
+    if expected:
+        assert arguments[arguments.index("--user") + 1] == "1234:5678"
+        assert {"HOME=/tmp", "USER=pdfscore", "LOGNAME=pdfscore"} <= set(arguments)
+    else:
+        assert arguments == []
+
+
+def test_windows_host_launcher_leaves_container_user_to_docker(monkeypatch):
+    from docker import distribution
+
+    monkeypatch.delattr(distribution.os, "getuid", raising=False)
+    monkeypatch.setattr(distribution, "capture", lambda _command: pytest.fail("no Docker call"))
+    assert distribution.container_user_arguments() == []
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
+def test_launcher_refuses_results_owned_by_another_user(tmp_path, monkeypatch):
+    from docker import distribution
+
+    output = tmp_path / "results with space"
+    (output / "job-one").mkdir(parents=True)
+    (output / ".browser-jobs.lock").write_bytes(b"")
+    distribution.require_owned_results(output)
+    distribution.require_owned_results(tmp_path / "not-created-yet")
+
+    user = os.getuid() + 1
+    monkeypatch.setattr(distribution.os, "getuid", lambda: user)
+    monkeypatch.setattr(
+        distribution, "source_identity", lambda: pytest.fail("refused before Docker")
+    )
+    monkeypatch.setattr("sys.argv", ["distribution.py", "serve", "--output", str(output)])
+    with pytest.raises(ValueError, match="job-one") as refused:
+        distribution.main()
+    assert f"sudo chown -R {user}:{os.getgid()} '{output}'" in str(refused.value)
+
+    monkeypatch.setattr(distribution.os, "getuid", lambda: 0)
+    distribution.require_owned_results(output)
 
 
 def test_canonical_direct_run_discovers_established_external_images(tmp_path, monkeypatch):

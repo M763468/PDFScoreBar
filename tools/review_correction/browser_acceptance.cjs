@@ -155,7 +155,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       throw new Error('Numbering preview is not exposed as active');
     }
     await page.locator('#applyBtn').click();
-    await page.waitForFunction(() => window.reviewCorrectionState.get().package.current_result, {timeout: 180000});
+    await page.waitForFunction(() => window.reviewCorrectionState.get().package.current_result, null, {timeout: 180000});
     const applied = await page.evaluate(() => window.reviewCorrectionState.get());
     const response = await page.request.get(new URL(await page.locator('#openResultBtn').getAttribute('href'), url).href);
     const pdf = await response.body();

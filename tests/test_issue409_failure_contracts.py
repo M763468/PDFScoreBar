@@ -5,8 +5,10 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import fitz
@@ -518,7 +520,9 @@ PRIVATE_INPUT_NAME = "Private Recital.pdf"
 PRIVATE_DETAIL = "private-exception-detail"
 
 
-def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, job_id="failed-job"):
+def _recorded_failure(
+    root, *, fail_at, error=RuntimeError, invalid_pdf=False, job_id="failed-job", runner=None
+):
     """Run one job that fails at ``fail_at`` with a path-bearing exception message."""
     inputs = root / "inputs"
     inputs.mkdir(parents=True, exist_ok=True)
@@ -537,7 +541,7 @@ def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, j
             raise error(detail)
         raise error
 
-    def runner(_config, *, run_id, output_root, telemetry_recorder, **_kwargs):
+    def default_runner(_config, *, run_id, output_root, telemetry_recorder, **_kwargs):
         run = Path(output_root) / run_id
         run.mkdir(parents=True)
         with telemetry_recorder.stage("measure_construction"):
@@ -561,7 +565,7 @@ def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, j
         base_config_path=config,
         source_commit="test",
         job_id_factory=lambda: job_id,
-        pipeline_runner=runner,
+        pipeline_runner=runner or default_runner,
         review_materializer=review,
         final_materializer=lambda **_kwargs: fail(),
     )
@@ -590,7 +594,11 @@ def _recorded_failure(root, *, fail_at, error=RuntimeError, invalid_pdf=False, j
 def test_failed_job_keeps_path_free_failure_record(tmp_path, fail_at, stage, progress_stage_id):
     result, _events, package = _recorded_failure(tmp_path, fail_at=fail_at)
 
-    assert {path.name for path in package.iterdir()} == {"failure_record.json"}
+    assert {path.name for path in package.iterdir()} == {"failure_record.json", "failure_logs"}
+    log = package / "failure_logs/runs/failed-job/pipeline.log"
+    cause = log.read_text(encoding="utf-8")
+    assert f"Engine attempt failed during {stage}." in cause
+    assert "Traceback" in cause and PRIVATE_DETAIL in cause
     text = (package / "failure_record.json").read_text(encoding="utf-8")
     assert json.loads(text) == {
         "job_id": "failed-job",
@@ -676,20 +684,79 @@ def test_unwritable_failure_record_keeps_result_and_cleanup(
     assert actual == reference
     assert [(e.kind, e.stage_id) for e in events] == [(e.kind, e.stage_id) for e in expected_events]
     # A preflight rejection never had a job folder, so none may be left behind. A
-    # started attempt keeps its (now empty) folder exactly as before.
+    # started attempt keeps only the logs that were already retained.
     if invalid_pdf:
         assert not package.exists()
     else:
-        assert not list(package.iterdir())
+        assert [path.name for path in package.iterdir()] == ["failure_logs"]
 
 
-def test_disk_full_job_writes_no_failure_record(tmp_path):
-    result, _events, package = _recorded_failure(
+@pytest.mark.parametrize(
+    ("free_bytes", "kept"),
+    [(64 * 1024 * 1024, {"failure_record.json", "failure_logs"}), (4096, set())],
+)
+def test_disk_full_job_keeps_diagnostics_only_with_free_space(
+    tmp_path, monkeypatch, free_bytes, kept
+):
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free_bytes))
+
+    result, events, package = _recorded_failure(
         tmp_path, fail_at="pipeline", error=OSError(errno.ENOSPC, "synthetic disk full")
     )
 
     assert result.failure.code == "disk_capacity_exhausted"
-    assert not list(package.iterdir())
+    assert events[-1].kind is ProgressKind.JOB_FAILED
+    assert {path.name for path in package.iterdir()} == kept
+
+
+def test_failed_job_retains_only_log_files_from_its_work_tree(tmp_path):
+    outside = tmp_path / "outside.log"
+    outside.write_text("not part of the job", encoding="utf-8")
+    logs = {
+        "runs/failed-job/pipeline.log": "pipeline",
+        "runs/failed-job/hybrid_output/source_page_workers/images/page_001/worker.log": "page 1",
+        "runs/failed-job/hybrid_output/_sr_batch/worker.log": "sr",
+        "h/current_homr_worker.log": "homr",
+    }
+
+    def runner(_config, *, run_id, output_root, **_kwargs):
+        work = Path(output_root).parent
+        for name, text in logs.items():
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+            (work / name).write_text(text + "\n", encoding="utf-8")
+        (Path(output_root) / run_id / "page_001.png").write_bytes(b"intermediate")
+        (work / "linked.log").symlink_to(outside)
+        raise RuntimeError("worker failed")
+
+    result, _events, package = _recorded_failure(tmp_path, fail_at="pipeline", runner=runner)
+
+    assert result.status is JobStatus.FAILED
+    retained = package / "failure_logs"
+    files = {p.relative_to(retained).as_posix() for p in retained.rglob("*") if not p.is_dir()}
+    assert files == set(logs)
+    assert (retained / "h/current_homr_worker.log").read_text(encoding="utf-8") == "homr\n"
+    cause = (retained / "runs/failed-job/pipeline.log").read_text(encoding="utf-8")
+    assert cause.startswith("pipeline\n") and "RuntimeError: worker failed" in cause
+    assert not (package / ".engine-work").exists()
+    assert outside.read_text(encoding="utf-8") == "not part of the job"
+
+
+def test_unretainable_logs_keep_result_record_and_cleanup(tmp_path, monkeypatch):
+    original_replace = Path.replace
+
+    def replace(path, target):
+        if path.suffix == ".log":
+            raise OSError(errno.ENOSPC, "synthetic disk full")
+        return original_replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", replace)
+
+    result, _events, package = _recorded_failure(tmp_path, fail_at="pipeline")
+
+    assert result.failure.code == "internal_error"
+    assert not (package / ".engine-work").exists()
+    assert (package / "failure_record.json").is_file()
+    assert not list(package.rglob("*.log"))
 
 
 def test_reexecution_uses_a_separate_failure_record(tmp_path):

@@ -12,6 +12,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import traceback
 import uuid
 from copy import deepcopy
 from pathlib import Path
@@ -47,6 +48,9 @@ REVIEW_COORDINATE_SPACE = {
 }
 PIPELINE_VERSION = "dense_full_pipeline.v1"
 FAILURE_RECORD_NAME = "failure_record.json"
+FAILURE_LOGS_NAME = "failure_logs"
+# Free space left for the caller's failed result before diagnostics may use any.
+DIAGNOSTIC_RESERVE_BYTES = 1024 * 1024
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +154,76 @@ def _map_error(exc: BaseException) -> EngineError:
     )
 
 
+def _short_of_space(path: Path) -> bool:
+    try:
+        existing = next(item for item in (path, *path.parents) if item.exists())
+        return shutil.disk_usage(existing).free < DIAGNOSTIC_RESERVE_BYTES
+    except (OSError, StopIteration):
+        return False
+
+
+def _append_traceback(package_root: Path, *, job_id: str, stage: str, exc: BaseException) -> None:
+    """Best-effort: add the cause to the attempt's local pipeline log."""
+    for name in (".engine-work", ".engine-retained"):
+        work = package_root / name
+        if not work.is_dir() or work.is_symlink():
+            continue
+        try:
+            log = work / "runs" / job_id / "pipeline.log"
+            if log.is_symlink():
+                return
+            log.parent.mkdir(parents=True, exist_ok=True)
+            with log.open("a", encoding="utf-8", errors="backslashreplace") as handle:
+                handle.write(f"\nEngine attempt failed during {stage}.\n")
+                handle.write("".join(traceback.format_exception(exc)))
+        except Exception:
+            logger.warning("Could not log the failure cause for job %s.", job_id)
+        return
+
+
+def _retain_failure_logs(package_root: Path) -> None:
+    """Best-effort: move log files out of work trees that cleanup is about to remove.
+
+    Renaming needs no extra space. Paths below the work tree are preserved, and
+    nothing else (staged input, page images, partial output) is kept.
+    """
+    destination = package_root / FAILURE_LOGS_NAME
+    if package_root.is_symlink() or destination.is_symlink():
+        return
+    for name in (".engine-work", ".engine-retained"):
+        work = package_root / name
+        if work.is_symlink():
+            continue
+        for directory, _, files in os.walk(work):
+            for file_name in files:
+                source = Path(directory) / file_name
+                try:
+                    if source.suffix != ".log" or source.is_symlink():
+                        continue
+                    target = destination / source.relative_to(work)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    source.replace(target)
+                except OSError:
+                    logger.warning("Could not retain a log of failed job %s.", package_root.name)
+
+
+def record_publication_failure(package_root: Path, *, job_id: str, exc: BaseException) -> None:
+    """Record a local adapter failure that follows a successful engine attempt.
+
+    Nothing is cleaned up: published output and retained logs stay where they are.
+    """
+    stage = "local_publication"
+    _append_traceback(package_root, job_id=job_id, stage=stage, exc=exc)
+    _write_failure_record(
+        package_root,
+        job_id=job_id,
+        stage=stage,
+        telemetry=None,
+        exc=exc,
+        failure=_map_error(exc),
+    )
+
+
 def _write_failure_record(
     package_root: Path,
     *,
@@ -165,8 +239,8 @@ def _write_failure_record(
     carry local paths or the input filename (#546). Writing never changes the
     attempt's result.
     """
-    # A full disk leaves the remaining space to the caller's failed result.
-    if failure.code == "disk_capacity_exhausted":
+    # A nearly full disk leaves the remaining space to the caller's failed result.
+    if _short_of_space(package_root):
         return
     created = False
     try:
@@ -626,8 +700,13 @@ class PipelineJobExecutor:
             self._clear_public(package_root)
             if staging.exists():
                 shutil.rmtree(staging, ignore_errors=True)
+            if not package_root.is_symlink():
+                _append_traceback(package_root, job_id=job_id, stage=stage, exc=exc)
+                _retain_failure_logs(package_root)
             shutil.rmtree(work_root, ignore_errors=True)
             shutil.rmtree(package_root / ".engine-retained", ignore_errors=True)
+            if _short_of_space(package_root):
+                shutil.rmtree(package_root / FAILURE_LOGS_NAME, ignore_errors=True)
             failure = _map_error(exc)
             _write_failure_record(
                 package_root,

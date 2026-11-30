@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import errno
 import json
+import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import fitz
 import pytest
@@ -430,10 +432,16 @@ def test_disk_full_fails_without_publishing_and_cleans_work(executor_fixture, mo
     assert (artifact_root.parent / "inputs/score.pdf").is_file()
 
 
+@pytest.mark.parametrize(
+    ("free_bytes", "diagnostics"),
+    [(64 * 1024 * 1024, {"failure_record.json", "failure_logs"}), (0, set())],
+)
 def test_local_adapter_persists_disk_full_result_after_cleanup(
-    executor_fixture, monkeypatch, capsys
+    executor_fixture, monkeypatch, capsys, free_bytes, diagnostics
 ):
     from docker import distribution_job
+
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free_bytes))
 
     build, artifact_root = executor_fixture
 
@@ -462,7 +470,8 @@ def test_local_adapter_persists_disk_full_result_after_cleanup(
     assert saved["failure"]["code"] == printed["failure"]["code"] == "disk_capacity_exhausted"
     assert saved["artifacts"] == []
     assert "debug_context" not in saved["failure"]
-    assert {path.name for path in package.iterdir()} == {"result.json"}
+    assert {path.name for path in package.iterdir()} == {"result.json", *diagnostics}
+    assert not list(package.rglob("partial.bin"))
 
 
 def test_retention_failure_emits_only_failed_terminal(executor_fixture, monkeypatch):

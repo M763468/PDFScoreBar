@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -96,6 +97,50 @@ def uses_docker_desktop() -> bool:
     return "Docker Desktop" in capture(["docker", "info", "--format", "{{.OperatingSystem}}"])
 
 
+def require_owned_results(output: Path) -> None:
+    """Refuse results that a container running as the launching user cannot use.
+
+    Earlier versions ran the container as root, which left private job files behind.
+    """
+    if not hasattr(os, "getuid") or os.getuid() == 0 or not output.is_dir():
+        return
+    candidates = [output / ".browser-jobs", output / ".browser-jobs.lock", *output.glob("job-*")]
+    foreign = sorted(
+        path.name
+        for path in candidates
+        if os.path.lexists(path) and path.lstat().st_uid != os.getuid()
+    )
+    if foreign or not os.access(output, os.R_OK | os.W_OK | os.X_OK):
+        found = ", ".join(foreign[:3]) if foreign else "the folder itself"
+        raise ValueError(
+            f"Results are not owned by the launching user ({found}). Earlier versions saved "
+            "them as root. Stop PDFScoreBar, check the path, then run:\n"
+            f"  sudo chown -R {os.getuid()}:{os.getgid()} {shlex.quote(str(output))}\n"
+            "See the user guide section on result ownership."
+        )
+
+
+def container_user_arguments() -> list[str]:
+    """Run the container as the launching user so that saved results belong to them."""
+    if not hasattr(os, "getuid"):
+        # A Windows host: Docker Desktop maps ownership of mounted folders itself.
+        return []
+    if "name=rootless" in capture(["docker", "info", "--format", "{{json .SecurityOptions}}"]):
+        # Rootless Docker already maps the container's root to the launching user.
+        return []
+    # The numeric user has no account in the image: libraries need a name and writable HOME.
+    return [
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "USER=pdfscore",
+        "-e",
+        "LOGNAME=pdfscore",
+    ]
+
+
 def published_review_arguments(port: int) -> tuple[list[str], int]:
     """Return Docker's loopback publish arguments and the container relay port.
 
@@ -136,6 +181,7 @@ def main() -> int:
                 "Output directory must be outside the distribution root "
                 "(a development checkout may also use a Git-ignored directory)"
             )
+        require_owned_results(output)
     identity = source_identity()
     commit = identity["source_commit"]
     branch = identity["source_branch"]
@@ -193,6 +239,7 @@ def main() -> int:
         "all",
         "--network",
         "none",
+        *container_user_arguments(),
         "-v",
         f"{ROOT}:/workspace:ro",
         "-w",

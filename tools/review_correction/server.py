@@ -946,6 +946,8 @@ class LocalThreadingHTTPServer(_ExclusivePort, ThreadingHTTPServer):
 def create_server(handoff: Path, *, port: int = 8010) -> HTTPServer:
     package = ReviewPackage(handoff)
     server = LocalThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
+    # Let active saves finish when the standalone process or server closes.
+    server.daemon_threads = False
     server.review_lock = Lock()
     server.sessions = {}
     server.package = package

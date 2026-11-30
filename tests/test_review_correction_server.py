@@ -204,6 +204,32 @@ def test_threaded_review_serializes_preview_save_and_history(review_server, monk
         assert history_request.result()[0] == 200
 
 
+def test_server_close_waits_for_active_correction_save(review_server, monkeypatch):
+    server, _ = review_server
+    entered, finish = Event(), Event()
+    original = server.package.record_correction
+
+    def save(*args):
+        entered.set()
+        assert finish.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(server.package, "record_correction", save)
+    body = {"page": 0, "correction_type": "barline_construction", "items": []}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+        request = executor.submit(_request, server, "POST", "/api/save", body)
+        try:
+            assert entered.wait(3)
+            server.shutdown()
+            close = executor.submit(server.server_close)
+            with pytest.raises(concurrent.futures.TimeoutError):
+                close.result(timeout=0.1)
+        finally:
+            finish.set()
+        assert request.result()[0] == 200
+        close.result(timeout=3)
+
+
 def test_rejects_ineffective_new_barline_removal_but_allows_undoing_legacy_item(review_server):
     server, handoff = review_server
     root = handoff.parent

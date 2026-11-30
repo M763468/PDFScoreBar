@@ -53,6 +53,10 @@
     .movement-guide, .movement-status { margin-top:7px; padding:8px; border-radius:5px; background:#f3f6f8; font-size:12px; }
     .legend { display:flex; flex-wrap:wrap; gap:6px 10px; font-size:11px; color:#536473; } .dot { width:9px;height:9px;display:inline-block;border:1px solid #555; }
     #applyBtn { background:#126da8; color:white; border-color:#126da8; }
+    #conflictPanel h2 { color:#9b1c13; }
+    .conflict-card { margin:0 0 8px; padding:9px; border:1px solid #f0a39c; border-radius:6px; background:#fff4f3; font-size:12px; }
+    .conflict-card p { margin:5px 0; }
+    #conflictList .btn { display:block; width:100%; margin-top:6px; text-align:left; font-size:12px; }
     @media(max-width:900px) { #workspace { grid-template-columns:140px minmax(0,1fr); } #context { grid-column:1/-1; border:0; border-top:1px solid #d9e0e6; max-height:42vh; } body { height:auto; min-height:100vh; grid-template-rows:auto auto; } #main { height:65vh; } }
   </style>
 </head>
@@ -121,6 +125,10 @@
     </main>
     <aside id="context">
       <button id="helpBtn" hidden type="button" data-copy="details">Details</button>
+      <section class="panel" id="conflictPanel" hidden aria-live="polite">
+        <h2 data-copy="conflicts.heading">Corrections that need a decision</h2>
+        <div id="conflictList"></div>
+      </section>
       <section class="panel">
         <h2 data-copy="task">Correction task</h2>
         <div class="row"><label><span data-copy="taskType">Correction type</span>
@@ -133,6 +141,7 @@
         </label></div>
         <p id="taskHelp" class="small"></p>
         <div id="selectionMeta" aria-live="polite" aria-atomic="true" data-copy="noSelection">Select a measure, barline, or system on the score.</div>
+        <p id="layoutNotice" class="small" role="status" hidden></p>
         <div class="row" id="operationRow"><label><span data-copy="operation">Change</span><select id="opSelect"></select></label></div>
         <div class="row" id="measureSpanRow"><label><span data-copy="measureSpan">Measure span</span> <input id="measureSpanInput" type="number" min="1" value="2" /></label></div>
         <div id="movementBoundaryPanel" style="display:none">

@@ -196,6 +196,28 @@ The application shows recorded and pending edits separately. Generate the correc
 through the application, wait for completion, and use its result link to open/download it.
 Pending edits and errors must be resolved before applying.
 
+### Fix a missed or extra barline
+
+Fix barlines before setting rest counts on the affected measures.
+
+1. Choose **Barline** (**小節線**) as the correction type. To add a missed barline, choose
+   **Add barline** (**小節線を追加**), switch to **Draw barline** (**小節線を描画**), drag
+   across the printed line and choose **Add change** (**修正を追加**). To remove an extra
+   one, choose **Remove barline**, select it and choose **Add change**.
+2. The change is saved at once. The blue measure boxes and green barlines are redrawn in
+   the layout that numbering will use. To undo it, select it under **Barline changes** and
+   choose **Remove change** (**修正を取り消す**).
+3. Switch to **Multi-measure rest** and set the printed count on the new box. A measure next
+   to the changed barline shows that its rest count has not been read yet;
+   **Preview numbering** reads it. Check it against the score or set it yourself.
+
+If a measure that already has a rest-count correction is split or joined, the correction is
+not applied or discarded automatically. **Corrections that need a decision**
+(**確認が必要な修正**) names the page, system and measure. Choose the measure it belongs to,
+remove it, or undo the barline change. Preview and PDF generation wait until every listed
+correction is decided. Movement boundaries follow their system; if a barline change alters
+which staves form that system, undo that change.
+
 ### Check and correct multi-measure rests
 
 Treat automatic numbering as a draft to review before use. Compare **every printed

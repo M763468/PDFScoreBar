@@ -82,7 +82,8 @@
       try {
         const result = await originalSave(type, page, captured);
         recordedDrafts.set(draftKey(page, type), JSON.stringify(captured));
-        window.dispatchEvent(new CustomEvent("review-corrections-recorded", {detail: {}}));
+        window.dispatchEvent(new CustomEvent("review-corrections-recorded",
+          {detail: {page, type, items: captured}}));
         return result;
       }
       finally { await refresh(); }
@@ -180,6 +181,9 @@
       : last ? strings.current : strings.ready;
     const failure = (state.states || []).find(entry => entry.error);
     if (failure) status.textContent = `${strings.failure}: ${failure.error}`;
+    // Listed decisions come first: a stored earlier failure must not hide them.
+    const undecided = window.reviewUndecidedCount?.() || 0;
+    if (!running && !pending && undecided) status.textContent = strings.blocked.replace("{count}", undecided);
     if (running && !timer) timer = setInterval(() => window.reviewCorrectionState.refresh().catch(() => {}), 1000);
     if (!running && timer) { clearInterval(timer); timer = null; }
   }
@@ -191,7 +195,13 @@
       await window.reviewCorrectionState.ready();
       const response = await fetch("/api/apply", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
       if (!response.ok) throw new Error(`${copy().requestFailed} (${response.status})`);
+      const body = await response.json();
       await window.reviewCorrectionState.refresh();
+      if (body.status === "blocked") {
+        // Nothing was started: the listed corrections need a decision first.
+        window.dispatchEvent(new CustomEvent("review-correction-conflicts",
+          {detail: {conflicts: body.conflicts}}));
+      }
     } catch (error) {
       status.textContent = `${copy().failure}: ${error.message}`;
       apply.disabled = false;

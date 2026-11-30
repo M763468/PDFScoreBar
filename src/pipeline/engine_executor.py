@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import hashlib
 import importlib.metadata
 import json
+import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import uuid
 from copy import deepcopy
 from pathlib import Path
@@ -43,6 +46,9 @@ REVIEW_COORDINATE_SPACE = {
     "version": "1",
 }
 PIPELINE_VERSION = "dense_full_pipeline.v1"
+FAILURE_RECORD_NAME = "failure_record.json"
+
+logger = logging.getLogger(__name__)
 
 
 def _sha256(path: Path) -> str:
@@ -142,6 +148,65 @@ def _map_error(exc: BaseException) -> EngineError:
         retryable=True,
         exc=exc,
     )
+
+
+def _write_failure_record(
+    package_root: Path,
+    *,
+    job_id: str,
+    stage: str,
+    telemetry: TelemetryRecorder | None,
+    exc: BaseException,
+    failure: EngineError,
+) -> None:
+    """Best-effort local diagnostic that outlives failed-attempt cleanup.
+
+    Only code-defined values are recorded: exception messages and tracebacks can
+    carry local paths or the input filename (#546). Writing never changes the
+    attempt's result.
+    """
+    # A full disk leaves the remaining space to the caller's failed result.
+    if failure.code == "disk_capacity_exhausted":
+        return
+    created = False
+    try:
+        if package_root.is_symlink():
+            return
+        spans = telemetry.summary()["stage_spans"] if telemetry is not None else []
+        aborted = [span["stage_id"] for span in spans if span["state"] == "aborted"]
+        record = {
+            "job_id": job_id,
+            "stage": stage,
+            "progress_stage_id": aborted[-1] if aborted else None,
+            "exception_type": type(exc).__name__,
+            "failure_category": failure.category.value,
+            "failure_code": failure.code,
+            "summary": failure.public_message,
+        }
+        created = not package_root.exists()
+        package_root.mkdir(parents=True, exist_ok=True)
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=package_root,
+                prefix=f".{FAILURE_RECORD_NAME}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                json.dump(record, handle, indent=2)
+                handle.write("\n")
+            temporary.replace(package_root / FAILURE_RECORD_NAME)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+    except Exception:
+        if created:
+            with contextlib.suppress(OSError):
+                package_root.rmdir()
+        logger.warning("Could not write the failure record for job %s.", job_id)
 
 
 class PipelineJobExecutor:
@@ -376,6 +441,7 @@ class PipelineJobExecutor:
                 on_progress,
             )
 
+        stage = "input_validation"
         try:
             config = self._load_config()
             dpi, normalize_oversized_scans = self._pdf_render_options(config)
@@ -403,6 +469,7 @@ class PipelineJobExecutor:
                     retryable=False,
                 )
 
+            stage = "input_staging"
             work_root.mkdir(parents=True, exist_ok=True)
             staged_input = work_root / "input" / "source.pdf"
             staged_input.parent.mkdir(parents=True, exist_ok=True)
@@ -438,6 +505,7 @@ class PipelineJobExecutor:
             meta = staged_meta
             requested = len(meta.selected_pages)
 
+            stage = "attempt_setup"
             explicit_output_name = request.config_overrides.get("output_name")
             if explicit_output_name is not None and str(explicit_output_name).strip():
                 output_name = validate_output_name(str(explicit_output_name))
@@ -461,6 +529,7 @@ class PipelineJobExecutor:
                 job_id, on_progress=on_progress, sample_resources=self.sample_resources
             )
             telemetry.start_job()
+            stage = "pipeline"
             run_dir = Path(
                 self._runner()(
                     config_path,
@@ -471,6 +540,7 @@ class PipelineJobExecutor:
                 )
             )
 
+            stage = "review_materialization"
             internal_handoff = run_dir / ".review_work" / "manual_correction_input.json"
             if not internal_handoff.is_file():
                 self._review_builder()(
@@ -482,6 +552,7 @@ class PipelineJobExecutor:
                 raise RuntimeError("review materializer did not produce its handoff")
             self._ensure_handoff_output_name(internal_handoff, output_name=output_name)
 
+            stage = "artifact_materialization"
             with telemetry.stage("artifact_materialization", detail_code="engine.public_artifacts"):
                 public_review = None
                 if request.output_profile in {OutputProfile.REVIEW, OutputProfile.DEBUG}:
@@ -508,6 +579,7 @@ class PipelineJobExecutor:
                 if not final_pdf.is_file():
                     raise RuntimeError("final materializer did not produce a PDF")
 
+            stage = "publication"
             if request.output_profile is OutputProfile.DEBUG:
                 debug_root = staging / "debug" / job_id
                 debug_root.mkdir(parents=True, exist_ok=True)
@@ -557,6 +629,14 @@ class PipelineJobExecutor:
             shutil.rmtree(work_root, ignore_errors=True)
             shutil.rmtree(package_root / ".engine-retained", ignore_errors=True)
             failure = _map_error(exc)
+            _write_failure_record(
+                package_root,
+                job_id=job_id,
+                stage=stage,
+                telemetry=telemetry,
+                exc=exc,
+                failure=failure,
+            )
             if telemetry is None:
                 return self._early_failure(
                     job_id,

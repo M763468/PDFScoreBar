@@ -159,6 +159,7 @@ def test_executor_publishes_only_contract_artifacts(executor_fixture):
     package = artifact_root / result.job_id
     for artifact in result.artifacts:
         assert (package / artifact.reference).is_file()
+    assert not (package / "failure_record.json").exists()
 
     public_result = result.to_json()
     assert "logs/" not in public_result

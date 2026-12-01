@@ -22,10 +22,12 @@ const copy = {
     lastEvent: "Last engine update", noEvent: "Waiting for the first engine update",
     queuePosition: "Queue position", waiting: "Time in queue",
     startEta: "Estimated time until start", startUnknown: "Start time unavailable",
+    imagesReady: "Score images prepared",
+    aboutMinutes: n => "about " + n + " min",
     compile: "The first GPU run may spend additional time compiling kernels.",
     quiet: "Time since an update alone cannot tell whether work is advancing.",
-    minutes: n => n === 1 ? "1 min" : n + " min",
     underMinute: "under 1 min",
+    estimateRange: (lo, hi) => lo ? lo + "–" + hi + " min" : "under 1 min to about " + hi + " min",
     warning: "Warning",
     diagnostics: "Diagnostics saved in the results folder:",
     diagnosticsHelp: "See “Investigate a failed job” in the user guide.",
@@ -66,10 +68,12 @@ const copy = {
     lastEvent: "最終エンジン通知から", noEvent: "エンジンの最初の通知を待っています",
     queuePosition: "待機順", waiting: "待機時間",
     startEta: "開始までの目安", startUnknown: "開始時間は推定できません",
+    imagesReady: "楽譜画像の準備が完了",
+    aboutMinutes: n => "約" + n + "分",
     compile: "GPU の初回実行は、カーネルのコンパイルに時間がかかる場合があります。",
     quiet: "通知の間隔だけでは処理が進んでいるか判断できません。",
-    minutes: n => n + "分",
     underMinute: "1分未満",
+    estimateRange: (lo, hi) => lo ? lo + "〜" + hi + "分" : "1分未満〜約" + hi + "分",
     warning: "警告",
     diagnostics: "診断情報の保存先（結果フォルダー内）：",
     diagnosticsHelp: "確認方法はユーザーガイドの「失敗したジョブを調べる」を参照してください。",
@@ -108,8 +112,11 @@ function duration(seconds) {
   return [hours, minutes, remainder].map(value => String(value).padStart(2, "0")).join(":");
 }
 
-function estimateTime(seconds, text) {
-  return seconds < 60 ? text.underMinute : text.minutes(Math.ceil(seconds / 60));
+function estimateTime([lower, upper], text) {
+  if (upper < 60) return text.underMinute;
+  const lo = Math.floor(lower / 60);
+  const hi = Math.ceil(upper / 60);
+  return lo === hi ? text.aboutMinutes(hi) : text.estimateRange(lo, hi);
 }
 
 function updateTiming(text) {
@@ -120,12 +127,12 @@ function updateTiming(text) {
     const parts = activity
       ? [
           text.elapsed + " " + duration(activity.elapsed_seconds),
-          activity.eta_seconds == null ? text.etaUnknown : text.eta + " " + estimateTime(activity.eta_seconds, text),
+          activity.remaining_seconds == null ? text.etaUnknown : text.eta + " " + estimateTime(activity.remaining_seconds, text),
           activity.last_event_seconds == null ? text.noEvent : text.lastEvent + " " + duration(activity.last_event_seconds),
         ]
       : [
           text.waiting + " " + duration(job.waiting_seconds),
-          job.start_eta_seconds == null ? text.startUnknown : text.startEta + " " + estimateTime(job.start_eta_seconds, text),
+          job.start_remaining_seconds == null ? text.startUnknown : text.startEta + " " + estimateTime(job.start_remaining_seconds, text),
         ];
     if (activity?.last_event_seconds >= 60) parts.push(text.quiet);
     const value = parts.join(" · ");
@@ -156,7 +163,7 @@ function showActivity(row, job, text) {
       overall.append(bar);
     }
     row.append(remaining, overall);
-    if (activity.stage_id === "score_detection" && activity.overall_fraction == null) {
+    if (activity.stage_id === "score_detection" && !activity.detection_images_ready && activity.overall_fraction == null) {
       const compile = document.createElement("p");
       compile.className = "job-detail";
       compile.textContent = text.compile;
@@ -202,6 +209,7 @@ function render() {
       const {stage_id, stage_number, stage_count} = job.activity;
       const step = stage_number == null ? "" : text.step + " " + stage_number + "/" + stage_count + " ";
       status.textContent += " · " + step + text.stages[stage_id];
+      if (job.activity.detection_images_ready) status.textContent += " · " + text.imagesReady;
     }
     if (job.progress) {
       const {kind, stage_id, page_number, completed_units, total_units, unit} = job.progress;

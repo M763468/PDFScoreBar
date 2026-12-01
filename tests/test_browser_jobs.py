@@ -15,8 +15,11 @@ from time import monotonic, sleep
 import pytest
 
 from src.pipeline.engine_contract import ArtifactDescriptor, JobResult, JobStatus, ProgressEvent
-from tools.browser_jobs.jobs import LOCAL_STAGES, MAX_BYTES, Jobs, exclusive_root
+from src.pipeline.engine_input_safety import ValidatedPageMetadata, ValidatedPdfMetadata
+from src.pipeline.engine_telemetry import SCORE_DETECTION_AFTER_SR, SR_COMPLETED_DETAIL_CODE
+from tools.browser_jobs.jobs import MAX_BYTES, TIMING_STAGES, Jobs, exclusive_root
 from tools.browser_jobs.server import create_server
+from tools.browser_jobs.timing_history import FILENAME, TimingHistory, TimingRecord, Workload
 from tools.review_correction.history import atomic_bytes
 
 
@@ -110,10 +113,10 @@ def test_queue_progress_result_restart_and_mixup(local_app):
     assert activity["stage_number"] == 2
     assert "score_detection" in activity["remaining_stages"]
     assert activity["overall_fraction"] is None
-    assert activity["eta_seconds"] is None
+    assert activity["remaining_seconds"] is None
     assert listed[second]["status"] == "queued"
     assert listed[second]["queue_position"] == 1
-    assert listed[second]["start_eta_seconds"] is None
+    assert listed[second]["start_remaining_seconds"] is None
     assert request("GET", f"/jobs/{first}/pdf")[0] == 404
     release.set()
     wait_until_finished(jobs)
@@ -525,34 +528,52 @@ def test_cross_job_review_session_rejected_without_path_disclosure(short_root: P
         jobs.close()
 
 
-def test_timing_samples_follow_full_successful_local_publication(tmp_path, monkeypatch):
+def test_other_scores_supply_estimates_after_restart_and_publication_failure_does_not(
+    tmp_path, monkeypatch
+):
     clock = 100
-
-    def now_seconds():
-        return clock
-
-    monkeypatch.setattr("tools.browser_jobs.jobs.monotonic", now_seconds)
-
+    monkeypatch.setattr("tools.browser_jobs.jobs.monotonic", lambda: clock)
+    monkeypatch.setattr("tools.browser_jobs.jobs.runtime_identity", lambda: "test-runtime")
     at_publication = []
-    progress_views = []
-    fail_publish = False
+    views = []
 
-    def run(pdf, output, pages, *, job_id_factory, on_progress):
+    def run(pdf, output, pages, *, job_id_factory, on_progress, on_input_validated):
         nonlocal clock
+        data = pdf.read_bytes()
+        meta = ValidatedPdfMetadata(
+            "private.pdf",
+            hashlib.sha256(data).hexdigest(),
+            len(data),
+            1,
+            (1,),
+            300,
+            (ValidatedPageMetadata(1, 1000, 1000, 1000000),),
+            1000000,
+        )
+        on_input_validated(meta, "a" * 64)
         job_id = job_id_factory()
         on_progress(ProgressEvent(job_id, 0, "job_started", "job"))
-        for index, stage in enumerate(LOCAL_STAGES[1:-1], start=1):
+        for index, stage in enumerate(TIMING_STAGES[1:-1], start=1):
             clock += 10
-            on_progress(ProgressEvent(job_id, index, "stage_started", stage))
-            if stage == "pdf_render":
-                progress_views.append(
-                    next(job["activity"] for job in jobs.list() if job["id"] == job_id)
+            if stage == SCORE_DETECTION_AFTER_SR:
+                on_progress(
+                    ProgressEvent(
+                        job_id,
+                        index,
+                        "stage_progress",
+                        "score_detection",
+                        detail_code=SR_COMPLETED_DETAIL_CODE,
+                    )
                 )
+            else:
+                on_progress(ProgressEvent(job_id, index, "stage_started", stage))
+            if stage == "pdf_render":
+                views.append(next(job["activity"] for job in jobs.list() if job["id"] == job_id))
         clock += 10
-        on_progress(ProgressEvent(job_id, len(LOCAL_STAGES), "job_succeeded", "job"))
+        on_progress(ProgressEvent(job_id, len(TIMING_STAGES), "job_succeeded", "job"))
         at_publication.append(next(job for job in jobs.list() if job["id"] == job_id))
         clock += 10
-        if fail_publish:
+        if data == b"fail":
             raise OSError("test local publication failure")
         result = JobResult(
             job_id=job_id,
@@ -562,31 +583,65 @@ def test_timing_samples_follow_full_successful_local_publication(tmp_path, monke
         )
         atomic_bytes(output / job_id / "result.json", result.to_json().encode())
 
+    def submit(data):
+        job_id = jobs.submit(BytesIO(data), len(data), "score.pdf", [1])
+        wait_until_finished(jobs)
+        return next(job for job in jobs.list() if job["id"] == job_id)["status"]
+
     jobs = Jobs(tmp_path, run_job=run)
     try:
-        for attempt in range(6):
-            fail_publish = attempt == 0
-            job_id = jobs.submit(BytesIO(b"PDF"), 3, "score.pdf", [1 if attempt < 5 else 2])
-            wait_until_finished(jobs)
-            terminal = next(job for job in jobs.list() if job["id"] == job_id)
-            assert terminal["status"] == ("failed" if fail_publish else "succeeded")
-        assert [view["eta_seconds"] for view in progress_views] == [
-            None,
-            None,
-            None,
-            None,
-            70,
-            None,
+        assert [submit(data) for data in (b"fail", b"one", b"two", b"three")] == [
+            "failed",
+            "succeeded",
+            "succeeded",
+            "succeeded",
         ]
-        assert [view["overall_fraction"] for view in progress_views] == [
-            None,
-            None,
-            None,
-            None,
-            pytest.approx(2 / 9),
-            None,
-        ]
-        assert all(job["status"] == "running" and "pdf" not in job for job in at_publication)
-        assert all(job["activity"]["stage_id"] == "local_publication" for job in at_publication)
     finally:
         jobs.close()
+    assert len(jobs.timings.records) == 3
+    history = jobs.uploads / FILENAME
+    assert "private.pdf" not in history.read_text()
+
+    jobs = Jobs(tmp_path, run_job=run)
+    try:
+        assert submit(b"other score") == "succeeded"
+        assert all(view["remaining_seconds"] is None for view in views[:4])
+        assert views[-1]["remaining_seconds"] == [80, 80]
+        assert views[-1]["overall_fraction"] == pytest.approx(2 / 10)
+        assert all(job["status"] == "running" and "pdf" not in job for job in at_publication)
+        assert all(job["activity"]["stage_id"] == "local_publication" for job in at_publication)
+
+        def cannot_write(*args):
+            raise OSError("test timing storage failure")
+
+        monkeypatch.setattr("tools.browser_jobs.timing_history.atomic_bytes", cannot_write)
+        assert submit(b"still succeeds") == "succeeded"
+    finally:
+        jobs.close()
+
+
+def test_timing_history_corruption_and_incompatible_workloads(tmp_path):
+    workload = Workload("a" * 64, "b" * 64, 3, 3_000_000, 1_000_000)
+    history = TimingHistory(tmp_path, "runtime", 2)
+    history.add(TimingRecord(workload, True, (1, 2)))
+    history.add(TimingRecord(workload, False, (2, 3)))
+    close = Workload("c" * 64, workload.config, 4, 4_000_000, 1_000_000)
+    too_large = Workload("c" * 64, workload.config, 4, 4_000_000, 2_000_000)
+    other_config = Workload("c" * 64, "d" * 64, 3, 3_000_000, 1_000_000)
+    for mismatch in (workload, too_large, other_config):
+        assert history.references(mismatch) == ((), False)
+    assert history.references(close) == (((2, 3),), False)
+    assert TimingHistory(tmp_path, "other-runtime", 2).records == []
+    assert TimingHistory(tmp_path, "runtime", 3).records == []
+    (tmp_path / FILENAME).write_text("{malformed")
+    assert TimingHistory(tmp_path, "runtime", 2).records == []
+
+
+def test_timing_history_selects_three_closest_distinct_scores(tmp_path):
+    target = Workload("0" * 64, "a" * 64, 4, 4_000_000, 1_000_000)
+    history = TimingHistory(tmp_path, "runtime", 2)
+    for index, pixels in enumerate((900_000, 1_380_000, 1_100_000, 1_050_000), start=1):
+        workload = Workload(str(index) * 64, target.config, 4, 4 * pixels, pixels)
+        history.add(TimingRecord(workload, index == 1, (index, 7)))
+    history.add(TimingRecord(target, False, (0, 1)))
+    assert history.references(target) == (((4, 7), (3, 7), (1, 7)), True)

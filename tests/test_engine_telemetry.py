@@ -9,6 +9,8 @@ from src.pipeline.engine_contract import (
     validate_progress_sequence,
 )
 from src.pipeline.engine_telemetry import (
+    SCORE_DETECTION_AFTER_SR,
+    SR_COMPLETED_DETAIL_CODE,
     TELEMETRY_SUMMARY_SCHEMA,
     ProgressEstimate,
     ResourceSampler,
@@ -262,11 +264,8 @@ def test_progress_event_rejects_invalid_additive_telemetry_fields(kwargs):
 
 
 def test_progress_estimate_uses_measured_weights_without_advancing_silent_stage():
-    estimate = ProgressEstimate(
-        ("job", "score_detection", "numbering"),
-        100,
-        ((10, 90, 10), (10, 100, 10)),
-    )
+    estimate = ProgressEstimate(("job", "score_detection", "numbering"), 100)
+    estimate.set_references(((10, 90, 10), (10, 95, 10), (10, 100, 10)), includes_startup=True)
     estimate.observe(ProgressEvent("job-1", 0, "job_started", "job"), 101)
     estimate.observe(ProgressEvent("job-1", 1, "stage_started", "score_detection"), 110)
     assert estimate.snapshot(120) == {
@@ -277,24 +276,37 @@ def test_progress_estimate_uses_measured_weights_without_advancing_silent_stage(
         "elapsed_seconds": 20,
         "last_event_seconds": 10,
         "overall_fraction": pytest.approx(10 / 115),
-        "eta_seconds": 95,
+        "remaining_seconds": [85, 105],
     }
     quiet = estimate.snapshot(205)
     assert quiet["last_event_seconds"] == 95
     assert quiet["overall_fraction"] == pytest.approx(10 / 115)
-    assert quiet["eta_seconds"] is None
+    assert quiet["remaining_seconds"] == [7, 18]
     assert estimate.snapshot(301)["overall_fraction"] is None
     estimate.observe(ProgressEvent("job-1", 2, "stage_completed", "score_detection"), 302)
     estimate.observe(ProgressEvent("job-1", 3, "stage_started", "numbering"), 303)
-    assert estimate.snapshot(304)["eta_seconds"] is None
+    assert estimate.snapshot(304)["remaining_seconds"] == [9, 9]
     assert estimate.measured(313) == (10, 193, 10)
 
 
-@pytest.mark.parametrize("samples", [(), ((4, 30, 2),), ((4, 241, 2), (4, 360, 2))])
-def test_progress_estimate_withholds_missing_or_inconsistent_reference(samples):
-    estimate = ProgressEstimate(("job", "pdf_render", "numbering"), 0, samples)
+@pytest.mark.parametrize(
+    ("samples", "startup"),
+    [
+        ((), True),
+        (((4, 30, 2),) * 2, True),
+        (((4, 30, 2), (4, 30, 2), (4, 120, 2)), True),
+        (((4, 30, 2),) * 3, False),
+    ],
+)
+def test_progress_estimate_withholds_missing_or_inconsistent_reference(samples, startup):
+    estimate = ProgressEstimate(("job", "score_detection", "numbering"), 0)
+    estimate.set_references(samples, includes_startup=startup)
     assert estimate.snapshot(1)["overall_fraction"] is None
-    assert estimate.snapshot(1)["eta_seconds"] is None
+    assert estimate.snapshot(1)["remaining_seconds"] is None
+    estimate.enter("score_detection", 2)
+    estimate.enter("numbering", 100)
+    if len(samples) >= 3:
+        assert estimate.snapshot(101)["remaining_seconds"] == [1, 1]
 
 
 def test_progress_estimate_tolerates_duplicate_artifact_span_and_unknown_route():
@@ -314,9 +326,37 @@ def test_progress_estimate_tolerates_duplicate_artifact_span_and_unknown_route()
 
 
 def test_progress_estimate_withdraws_forecast_on_terminal_failure():
-    estimate = ProgressEstimate(("job", "score_detection"), 0, ((10, 90), (10, 90)))
+    estimate = ProgressEstimate(("job", "score_detection"), 0)
+    estimate.set_references(((10, 90),) * 3, includes_startup=True)
     estimate.observe(ProgressEvent("job-1", 0, "stage_started", "score_detection"), 10)
-    assert estimate.snapshot(20)["eta_seconds"] == 80
+    assert estimate.snapshot(20)["remaining_seconds"] == [80, 80]
     estimate.observe(ProgressEvent("job-1", 1, "job_failed", "job"), 21)
-    assert estimate.snapshot(21)["eta_seconds"] is None
+    assert estimate.snapshot(21)["remaining_seconds"] is None
     assert estimate.snapshot(21)["overall_fraction"] is None
+
+
+def test_sr_completion_recovers_forecast_without_claiming_cache_hit_or_extra_stage():
+    estimate = ProgressEstimate(
+        ("job", "score_detection", SCORE_DETECTION_AFTER_SR, "numbering"), 0
+    )
+    estimate.set_references(
+        ((1, 30, 60, 10), (1, 90, 62, 8), (1, 60, 61, 9)), includes_startup=False
+    )
+    estimate.observe(ProgressEvent("job", 0, "stage_started", "score_detection"), 1)
+    assert estimate.snapshot(2)["remaining_seconds"] is None
+    estimate.observe(
+        ProgressEvent(
+            "job", 1, "stage_progress", "score_detection", detail_code=SR_COMPLETED_DETAIL_CODE
+        ),
+        45,
+    )
+    view = estimate.snapshot(45)
+    assert view["detection_images_ready"] is True
+    assert view["stage_id"] == "score_detection"
+    assert view["stage_number"] == 2
+    assert view["stage_count"] == 3
+    assert view["remaining_seconds"] == [70, 70]
+    estimate.observe(ProgressEvent("job", 2, "stage_completed", "score_detection"), 105)
+    estimate.observe(ProgressEvent("job", 3, "stage_started", "numbering"), 105)
+    assert estimate.snapshot(105)["stage_number"] == 3
+    assert estimate.measured(115) == (1, 44, 60, 10)

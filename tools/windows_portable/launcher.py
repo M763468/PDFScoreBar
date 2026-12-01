@@ -22,6 +22,7 @@ nothing is installed system-wide.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib
 import json
 import os
@@ -107,6 +108,9 @@ def child_environment() -> dict[str, str]:
             "PDFSCORE_HOMR_PROFILE_RUNTIME": str(overlay),
             "PDFSCORE_REQUIRE_CUDA_ORT": "1",
             "PDFSCORE_HOST_SOURCE_COMMIT": manifest["source_commit"],
+            "PDFSCORE_ESTIMATE_RUNTIME": hashlib.sha256(
+                json.dumps(manifest, sort_keys=True).encode("utf-8")
+            ).hexdigest(),
             "PDFSCORE_HOST_SOURCE_BRANCH": "windows-portable",
             "PDFSCORE_HOST_SOURCE_ROOT": str(APP),
             "TORCHINDUCTOR_CACHE_DIR": str(cache / "inductor"),

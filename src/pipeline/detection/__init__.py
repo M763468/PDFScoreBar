@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -86,6 +87,7 @@ def run_detection_step(
     *,
     dry_run: bool,
     in_memory_images: Dict[str, Any] | None = None,
+    on_sr_completed: Callable[[], None] | None = None,
 ) -> Dict[str, Any]:
     """Run the single verified dense detector route (#522)."""
     _detector_route(config)
@@ -102,4 +104,5 @@ def run_detection_step(
         run_dir,
         dry_run=dry_run,
         in_memory_images=in_memory_images,
+        **({"on_sr_completed": on_sr_completed} if on_sr_completed is not None else {}),
     )

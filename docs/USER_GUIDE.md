@@ -112,11 +112,12 @@ launcher for that directory.
 2. The job list shows the queue position, current and remaining steps, and elapsed
    time. Page counts apply to the current step. The time since the last engine
    update can grow during a long step and cannot tell whether work is advancing.
-   The first GPU run may spend extra time compiling kernels. Overall progress
-   and remaining time become available when the running launcher has collected
-   two comparable successful timings for the same PDF and page selection after
-   the first success. Estimates can disappear when timings diverge. Numbering
-   completion makes a PDF available for review.
+   The first GPU run may spend extra time compiling kernels. Once similar scores
+   have been processed successfully on the same runtime, the list can show
+   overall progress and an estimated time range for a new score. The launcher
+   keeps timing history in the results directory across restarts. If the early
+   range is too wide, it can become available once the score images are prepared.
+   Numbering completion makes a PDF available for review.
 3. Open or download the numbered PDF. Click **Open correction GUI** for the
    same job to save edits, generate a corrected PDF, and open that result.
    The review page shows when a preview or PDF generation request is waiting.

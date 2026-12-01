@@ -951,6 +951,10 @@
       "role": "Local v1 job and result adapter"
     },
     {
+      "pattern": "tools/browser_jobs/timing_history.py",
+      "role": "Local job timing histories and workload matching"
+    },
+    {
       "pattern": "tools/browser_jobs/server.py",
       "role": "Loopback job server and package-bound correction routing"
     },

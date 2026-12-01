@@ -93,6 +93,7 @@ Current config-first codes include:
 | --- | --- |
 | pdf_render.page_prepared | one rendered/resized in-memory page is prepared; emitted immediately after that page render completes |
 | detection.source_generation_and_scoring | coarse dense/standard detection span |
+| detection.sr_completed | the batch of upscaled score images has been prepared and verified; score recognition continues |
 | measure_construction.page_completed | one page completed base construction/numbering work |
 | mmr.page_completed | one prepared page completed MMR batch output |
 | mmr.skipped_missing_numbering_base | MMR could not process that page because its required base numbering artifact was absent |
@@ -313,28 +314,38 @@ lifetime or scheduling, or changes outputs, validation must be reclassified unde
 
 ## 10. Local browser progress projection (#561)
 
-`ProgressEstimate` consumes the v1 events and an ordered plan supplied by the caller. The launcher
-uses the default PDF route, groups the two artifact materialization spans into one step, and adds
-local publication after successful engine termination. An unexpected stage leaves the observed
-stage visible and makes the remaining plan and estimates unavailable. Queue admission, timing
-history, and readiness belong to the launcher. The saved `result.json` determines the terminal state.
+`ProgressEstimate` consumes v1 events and a caller-supplied plan. The launcher groups the two
+artifact materialization spans and appends local publication after successful engine termination.
+The observed `detection.sr_completed` boundary splits detection timing without adding a numbered
+step. Unexpected stage order keeps the observed stage visible and makes the plan and estimate
+unavailable. Saved `result.json` remains authoritative for terminal status.
 
-Monotonic timing runs from worker entry to verification of the published result, partitioned at
-observed stage starts. The launcher retains the two latest complete successful timings after the
-first success for the same PDF bytes and page selection, for up to 16 inputs in one process.
-The first success may include one-time GPU compilation. Reloading the browser reads the current
-launcher snapshot. Restarting the launcher clears the active timing and references.
+The launcher measures monotonic wall time from worker entry to verified publication. It retains
+up to 50 successful full timings in a local JSON file in the results directory. The file contains
+a runtime identity, a configuration digest, a local input digest for deduplication, selected page
+count, render pixel counts, the first complete success of each session flag, and phase durations.
+The runtime identity requires the distribution build identity and one observable NVIDIA GPU and
+driver. If incompatible, unreadable, or unwritable, the history is optional and results are
+published normally. History is never returned in the jobs API.
 
-Stage weights are the median measured times. Overall progress is the sum of completed weights
-divided by their total, capped at 99% before publication. Page counts are reported separately
-using the current telemetry event. The ETA adds the current stage's remaining predicted time and
-the median times of all later stages. It becomes unavailable once the current stage consumes its
-own predicted time. Reference readings for each stage must be within 25% or five seconds of one
-another, whichever is larger. Both estimates are withheld when reference timings disagree or any
-observed stage exceeds the larger of twice its estimated time and five seconds above it. The queue head uses the running job's ETA as its estimated time to
-start when available. Time since the last engine event measures event receipt only.
+The three closest distinct scores excluding the current input are selected by the largest ratio
+across page count, average pixels per page and maximum page pixels. Each ratio is limited to 1.5.
+Observed durations are used directly. If detection preparation remains, the reference set needs
+both a first-in-session and subsequent sample. Once the engine confirms the SR batch has
+finished, the forecast can use remaining detection time and subsequent phases independently of
+the preparation time. The application does not infer a GPU cache hit from a session number.
 
-`GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining stages
-and timing fields. Queued jobs have a one-based waiting position and waiting time, plus a start
-estimate when available. Unavailable numeric estimates are null. The correction UI uses the
-request and saved application state from its existing review service.
+Each reference supplies its remaining time, subtracting elapsed time from the present phase and
+including the later phases. The displayed range uses the minimum and maximum with half of
+their observed spread added to each end. Forecasts are withheld when the phase outlasts the
+observed phase maximum plus half its spread, or when the range width exceeds the greater of
+60 seconds and half the median remaining time. Overall progress uses actual time in completed
+phases divided by that time plus median predicted work for the unfinished phases, capped at 99%.
+Only phase transitions advance the fraction. The queue head can use the running job's range as
+its estimated time to start. Time since the last engine notification measures event receipt.
+
+`GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining
+stages and timing fields. `remaining_seconds` and the queued job's `start_remaining_seconds`
+are pairs of lower and upper bounds in seconds, or null. The browser rounds the bounds out to
+whole minutes and uses its own translated labels. Correction requests use the existing review
+service and its locking rules.

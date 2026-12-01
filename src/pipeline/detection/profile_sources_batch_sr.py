@@ -12,7 +12,7 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -60,8 +60,9 @@ def _retain_source_diagnostics(worker_output: Path) -> None:
 class BatchSRProfileHybridDetector(ProfileHybridDetector):
     """Verified profile detector with a dedicated reusable current-SR phase."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, on_sr_completed: Callable[[], None] | None = None, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        self.on_sr_completed = on_sr_completed
         self._last_sr_batch_result: dict[str, Any] | None = None
 
     def _support_worker(
@@ -391,6 +392,8 @@ class BatchSRProfileHybridDetector(ProfileHybridDetector):
             support_output=support_output
         )
         self._last_sr_batch_result = batch_payload
+        if self.on_sr_completed is not None:
+            self.on_sr_completed()
         commands.append(batch_command)
 
         worker_output = baseline_output.parent / "source_page_workers"

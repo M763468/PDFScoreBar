@@ -8,7 +8,6 @@ import logging
 import os
 import re
 import shutil
-from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +20,13 @@ from src.common.file_lock import lock_exclusive_nonblocking, open_lock_file
 from src.pipeline.engine_contract import JobResult, JobStatus, ProgressKind
 from src.pipeline.engine_executor import FAILURE_LOGS_NAME, FAILURE_RECORD_NAME
 from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
-from src.pipeline.engine_telemetry import PDF_JOB_STAGES, ProgressEstimate
+from src.pipeline.engine_telemetry import PDF_JOB_STAGES, SCORE_DETECTION_AFTER_SR, ProgressEstimate
+from tools.browser_jobs.timing_history import (
+    TimingHistory,
+    TimingRecord,
+    Workload,
+    runtime_identity,
+)
 from tools.review_correction.history import atomic_bytes, encoded, now, package_path
 
 JOB_ID = re.compile(r"job-[0-9a-f]{12,32}")
@@ -30,7 +35,8 @@ MAX_BYTES = DEFAULT_JOB_SAFETY_POLICY.max_pdf_bytes
 MAX_PAGES = DEFAULT_JOB_SAFETY_POLICY.max_selected_pages
 DIAGNOSTICS = (FAILURE_RECORD_NAME, FAILURE_LOGS_NAME)
 LOCAL_STAGES = (*PDF_JOB_STAGES, "local_publication")
-TIMING_HISTORY_LIMIT = 16
+_DETECTION = LOCAL_STAGES.index("score_detection") + 1
+TIMING_STAGES = (*LOCAL_STAGES[:_DETECTION], SCORE_DETECTION_AFTER_SR, *LOCAL_STAGES[_DETECTION:])
 
 
 @contextmanager
@@ -57,7 +63,8 @@ class Jobs:
         self.run_job = run_job
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.active = {}
-        self.timings = OrderedDict()
+        self.timings = TimingHistory(self.uploads, runtime_identity(), len(TIMING_STAGES))
+        self.first_success = True
         self.lock = Lock()
 
     def close(self):
@@ -76,7 +83,6 @@ class Jobs:
         try:
             # Only the display name comes from the browser.
             pdf = directory / "score.pdf"
-            digest = hashlib.sha256()
             with pdf.open("xb") as output:
                 remaining = size
                 while remaining:
@@ -84,7 +90,6 @@ class Jobs:
                     if not chunk:
                         raise ValueError("Incomplete PDF upload")
                     output.write(chunk)
-                    digest.update(chunk)
                     remaining -= len(chunk)
             atomic_bytes(
                 directory / "submission.json",
@@ -100,8 +105,7 @@ class Jobs:
                 # Insertion order now matches executor admission, even if uploads finish out of order.
                 self.active.pop(job_id)
                 self.active[job_id] = {"status": "queued", "queued_at": monotonic()}
-                key = (digest.digest(), tuple(pages))
-                self.worker.submit(self._run, job_id, pdf, pages, key)
+                self.worker.submit(self._run, job_id, pdf, pages)
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             with self.lock:
@@ -109,9 +113,9 @@ class Jobs:
             raise
         return job_id
 
-    def _run(self, job_id: str, pdf: Path, pages: list[int], key):
+    def _run(self, job_id: str, pdf: Path, pages: list[int]):
         with self.lock:
-            estimate = ProgressEstimate(LOCAL_STAGES, monotonic(), tuple(self.timings.get(key, ())))
+            estimate = ProgressEstimate(TIMING_STAGES, monotonic())
             self.active[job_id] = {"status": "running", "estimate": estimate}
 
         def progress(event):
@@ -126,14 +130,32 @@ class Jobs:
                 }:
                     estimate.enter("local_publication", at)
 
+        workload = None
+        record = None
+
+        def validated_input(meta, config_hash):
+            nonlocal workload
+            workload = Workload.validated(meta, config_hash)
+            samples, includes_startup = self.timings.references(workload)
+            with self.lock:
+                estimate.set_references(samples, includes_startup=includes_startup)
+
         try:
-            self.run_job(pdf, self.root, pages, job_id_factory=lambda: job_id, on_progress=progress)
+            self.run_job(
+                pdf,
+                self.root,
+                pages,
+                job_id_factory=lambda: job_id,
+                on_progress=progress,
+                **({"on_input_validated": validated_input} if self.timings.runtime else {}),
+            )
             result = self.result(job_id)
-            if result.status in READY:
+            if result.status in READY and workload is not None:
                 with self.lock:
                     sample = estimate.measured(monotonic())
                     if sample is not None:
-                        self._record_timing(key, sample)
+                        record = TimingRecord(workload, self.first_success, sample)
+                        self.first_success = False
         except Exception:
             logging.exception("Local job %s failed before result publication", job_id)
             try:
@@ -143,29 +165,21 @@ class Jobs:
         finally:
             with self.lock:
                 self.active.pop(job_id, None)
-
-    def _record_timing(self, key, sample):
-        # The first success for this input may include GPU kernel compilation.
-        if key in self.timings:
-            self.timings[key].append(sample)
-            self.timings.move_to_end(key)
-        else:
-            self.timings[key] = deque(maxlen=2)
-            if len(self.timings) > TIMING_HISTORY_LIMIT:
-                self.timings.popitem(last=False)
+        if record is not None:
+            self.timings.add(record)
 
     def _active_snapshot(self):
         with self.lock:
             at = monotonic()
             active = {}
             queued = 0
-            start_eta = None
+            time_until_start = None
             for job_id, job in self.active.items():
                 if job["status"] == "running":
                     estimate = job["estimate"]
                     view = estimate.snapshot(at)
                     active[job_id] = {"status": "running", "activity": view}
-                    start_eta = view["eta_seconds"]
+                    time_until_start = view["remaining_seconds"]
                     event = estimate.event
                     if event is not None and not event.terminal:
                         progress = event.to_dict()
@@ -181,7 +195,7 @@ class Jobs:
                         "status": "queued",
                         "queue_position": queued,
                         "waiting_seconds": int(at - job["queued_at"]),
-                        "start_eta_seconds": start_eta if queued == 1 else None,
+                        "start_remaining_seconds": time_until_start if queued == 1 else None,
                     }
                 elif job["status"] == "uploading":
                     active[job_id] = {"status": "uploading"}

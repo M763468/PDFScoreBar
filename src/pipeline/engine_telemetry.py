@@ -454,7 +454,8 @@ class ProgressEstimate:
         by_stage = tuple(zip(*samples, strict=True)) if len(samples) >= 2 else ()
         self.weights = (
             tuple(median(times) for times in by_stage)
-            if by_stage and all(self._within_envelope(max(times), min(times)) for times in by_stage)
+            if by_stage
+            and all(max(times) <= max(min(times) * 1.25, min(times) + 5) for times in by_stage)
             else None
         )
 

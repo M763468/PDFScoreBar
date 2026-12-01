@@ -329,9 +329,9 @@ Stage weights are the median measured times. Overall progress is the sum of comp
 divided by their total, capped at 99% before publication. Page counts are reported separately
 using the current telemetry event. The ETA adds the current stage's remaining predicted time and
 the median times of all later stages. It becomes unavailable once the current stage consumes its
-own predicted time. Both estimates are withheld when reference timings disagree or the current
-run exceeds the timing envelope. The envelope allows the larger of twice the reference and the
-reference plus five seconds. The queue head uses the running job's ETA as its estimated time to
+own predicted time. Reference readings for each stage must be within 25% or five seconds of one
+another, whichever is larger. Both estimates are withheld when reference timings disagree or any
+observed stage exceeds the larger of twice its estimated time and five seconds above it. The queue head uses the running job's ETA as its estimated time to
 start when available. Time since the last engine event measures event receipt only.
 
 `GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining stages

@@ -290,7 +290,7 @@ def test_progress_estimate_uses_measured_weights_without_advancing_silent_stage(
     assert estimate.measured(313) == (10, 193, 10)
 
 
-@pytest.mark.parametrize("samples", [(), ((4, 30, 2),), ((4, 30, 2), (4, 90, 2))])
+@pytest.mark.parametrize("samples", [(), ((4, 30, 2),), ((4, 241, 2), (4, 360, 2))])
 def test_progress_estimate_withholds_missing_or_inconsistent_reference(samples):
     estimate = ProgressEstimate(("job", "pdf_render", "numbering"), 0, samples)
     assert estimate.snapshot(1)["overall_fraction"] is None

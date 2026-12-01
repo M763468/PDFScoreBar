@@ -83,7 +83,7 @@
       </div>
       <p class="small" data-copy="saveScope">Page changes are also saved when you change pages. PDF generation applies saved changes from every page.</p>
       <div class="small" aria-live="polite"><span id="saveStatus"></span> <span id="dirtyStatus"></span></div>
-      <div id="applicationStatus" class="small" role="status"></div>
+      <div id="applicationStatus" class="small" role="status" data-copy="result.loading">Result status is loading.</div>
     </div>
   </header>
   <div id="workspace">
@@ -168,7 +168,6 @@
       <section class="panel" id="statePanel" aria-live="polite">
         <h2 data-copy="status">Correction status</h2>
         <div id="correctionStatePanel" data-copy="stateLoading">Loading correction status…</div>
-        <p id="applicationStatus" data-copy="result.loading">Result status is loading.</p>
         <details><summary data-copy="state.details">Save details</summary><div id="correctionStateDetails"></div></details>
       </section>
       <details class="panel" id="resultDetails"><summary id="itemListHeading" data-copy="currentChanges">Measures on this page</summary><div id="itemList"></div></details>

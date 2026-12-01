@@ -360,3 +360,20 @@ def test_sr_completion_recovers_forecast_without_claiming_cache_hit_or_extra_sta
     estimate.observe(ProgressEvent("job", 3, "stage_started", "numbering"), 105)
     assert estimate.snapshot(105)["stage_number"] == 3
     assert estimate.measured(115) == (1, 44, 60, 10)
+
+
+def test_progress_estimate_ignores_references_for_a_different_plan():
+    estimate = ProgressEstimate(("job", "score_detection", "numbering"), 0)
+    estimate.set_references(((1, 2),) * 3, includes_startup=True)
+    estimate.observe(ProgressEvent("job-1", 0, "stage_started", "score_detection"), 1)
+    view = estimate.snapshot(2)
+    assert view["remaining_seconds"] is None
+    assert view["overall_fraction"] is None
+
+
+def test_progress_estimate_never_reports_negative_times():
+    estimate = ProgressEstimate(("job", "numbering"), 10)
+    estimate.observe(ProgressEvent("job-1", 0, "job_started", "job"), 12)
+    view = estimate.snapshot(5)
+    assert view["elapsed_seconds"] == 0
+    assert view["last_event_seconds"] == 0

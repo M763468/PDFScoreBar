@@ -459,7 +459,11 @@ class ProgressEstimate:
     def set_references(
         self, samples: tuple[tuple[float, ...], ...], *, includes_startup: bool
     ) -> None:
-        self.samples = samples if len(samples) >= 3 else ()
+        self.samples = (
+            samples
+            if len(samples) >= 3 and all(len(sample) == len(self.stages) for sample in samples)
+            else ()
+        )
         self.includes_startup = includes_startup
 
     @staticmethod
@@ -558,9 +562,9 @@ class ProgressEstimate:
                 if visible_position is not None
                 else None
             ),
-            "elapsed_seconds": int(at - self.starts[0]),
+            "elapsed_seconds": max(0, int(at - self.starts[0])),
             "last_event_seconds": (
-                int(at - self.last_event) if self.last_event is not None else None
+                max(0, int(at - self.last_event)) if self.last_event is not None else None
             ),
             "overall_fraction": fraction,
             "remaining_seconds": remaining,

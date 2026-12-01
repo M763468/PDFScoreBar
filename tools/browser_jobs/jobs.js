@@ -147,7 +147,7 @@ function showActivity(row, job, text) {
     remaining.className = "job-detail";
     const stages = activity.remaining_stages;
     remaining.textContent = stages == null ? text.unknownSteps : stages.length
-      ? text.remaining + " · " + stages.map(stage => text.stages[stage]).join(" → ")
+      ? text.remaining + " · " + stages.map(stage => text.stages[stage] || stage).join(" → ")
       : text.noRemaining;
     const overall = document.createElement("p");
     overall.className = "job-detail";
@@ -208,7 +208,7 @@ function render() {
     if (job.activity) {
       const {stage_id, stage_number, stage_count} = job.activity;
       const step = stage_number == null ? "" : text.step + " " + stage_number + "/" + stage_count + " ";
-      status.textContent += " · " + step + text.stages[stage_id];
+      status.textContent += " · " + step + (text.stages[stage_id] || stage_id);
       if (job.activity.detection_images_ready) status.textContent += " · " + text.imagesReady;
     }
     if (job.progress) {

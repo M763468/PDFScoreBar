@@ -19,7 +19,14 @@ from src.pipeline.engine_input_safety import ValidatedPageMetadata, ValidatedPdf
 from src.pipeline.engine_telemetry import SCORE_DETECTION_AFTER_SR, SR_COMPLETED_DETAIL_CODE
 from tools.browser_jobs.jobs import MAX_BYTES, TIMING_STAGES, Jobs, exclusive_root
 from tools.browser_jobs.server import create_server
-from tools.browser_jobs.timing_history import FILENAME, TimingHistory, TimingRecord, Workload
+from tools.browser_jobs.timing_history import (
+    FILENAME,
+    MAX_RECORDS,
+    TimingHistory,
+    TimingRecord,
+    Workload,
+)
+from tools.browser_jobs.timing_history import MAX_BYTES as MAX_HISTORY_BYTES
 from tools.review_correction.history import atomic_bytes
 
 
@@ -645,3 +652,39 @@ def test_timing_history_selects_three_closest_distinct_scores(tmp_path):
         history.add(TimingRecord(workload, index == 1, (index, 7)))
     history.add(TimingRecord(target, False, (0, 1)))
     assert history.references(target) == (((4, 7), (3, 7), (1, 7)), True)
+
+
+def _history_record(index: int) -> TimingRecord:
+    workload = Workload(f"{index:064x}", "a" * 64, 2, 2_000_000, 1_000_000)
+    return TimingRecord(workload, False, (1, index + 1))
+
+
+def test_timing_history_rejects_boolean_schema_and_oversized_files(tmp_path):
+    history = TimingHistory(tmp_path, "runtime", 2)
+    history.add(_history_record(1))
+    path = tmp_path / FILENAME
+    data = json.loads(path.read_text())
+    path.write_text(json.dumps({**data, "schema": True}))
+    assert TimingHistory(tmp_path, "runtime", 2).records == []
+    path.write_bytes(b" " * (MAX_HISTORY_BYTES + 1))
+    assert TimingHistory(tmp_path, "runtime", 2).records == []
+
+
+def test_timing_history_keeps_only_newest_records_and_ignores_symlinked_file(tmp_path):
+    history = TimingHistory(tmp_path, "runtime", 2)
+    for index in range(1, MAX_RECORDS + 4):
+        history.add(_history_record(index))
+    stored = TimingHistory(tmp_path, "runtime", 2).records
+    assert len(stored) == MAX_RECORDS
+    assert stored[0] == _history_record(4)
+    assert stored[-1] == _history_record(MAX_RECORDS + 3)
+
+    outside = tmp_path / "outside.json"
+    outside.write_text("untouched")
+    path = tmp_path / "linked" / FILENAME
+    path.parent.mkdir()
+    path.symlink_to(outside)
+    linked = TimingHistory(path.parent, "runtime", 2)
+    assert linked.records == []
+    linked.add(_history_record(1))
+    assert outside.read_text() == "untouched"

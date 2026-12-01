@@ -32,13 +32,17 @@ def runtime_identity() -> str | None:
     if not source or not build:
         return None
     try:
-        gpu = subprocess.check_output(
-            ["nvidia-smi", "--query-gpu=uuid,driver_version", "--format=csv,noheader"],
-            stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=3,
-        ).splitlines()
+        gpu = [
+            line.strip()
+            for line in subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=uuid,driver_version", "--format=csv,noheader"],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=3,
+            ).splitlines()
+            if line.strip()
+        ]
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return None
     if len(gpu) != 1 or not re.fullmatch(r"GPU-[a-fA-F0-9-]+, [0-9.]+", gpu[0]):
@@ -110,7 +114,11 @@ class TimingHistory:
             if len(raw) > MAX_BYTES:
                 raise ValueError("Oversized timing history")
             data = json.loads(raw)
-            if data["schema"] != SCHEMA or data["runtime"] != self.runtime:
+            if (
+                type(data["schema"]) is not int
+                or data["schema"] != SCHEMA
+                or data["runtime"] != self.runtime
+            ):
                 return []
             if not isinstance(data["records"], list) or len(data["records"]) > MAX_RECORDS:
                 raise ValueError("Invalid timing history")

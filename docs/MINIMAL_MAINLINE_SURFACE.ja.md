@@ -1,12 +1,12 @@
 # 最小配布面
 
-<!-- translation: {"original":"MINIMAL_MAINLINE_SURFACE.md","source":{"sha256":"8f77f3f41b31957fe8c5b9768be2acaa6d52bb611285c73d1d403ab181b1be55"},"state":"reviewed"} -->
+<!-- translation: {"original":"MINIMAL_MAINLINE_SURFACE.md","source":{"sha256":"c682df4bfdeedc05a8bb4dc89390c92ec33d1945737956791d30527168c194c0"},"state":"reviewed"} -->
 
 [English / 原文](MINIMAL_MAINLINE_SURFACE.md)（英語正本）
 
-翻訳元: same PR / SHA-256 `8f77f3f41b31957fe8c5b9768be2acaa6d52bb611285c73d1d403ab181b1be55`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
+翻訳元: same PR / SHA-256 `c682df4bfdeedc05a8bb4dc89390c92ec33d1945737956791d30527168c194c0`。状態: `reviewed`。原文との意味・制約・例外と日本語の可読性を確認済み。
 
-配布候補は、[MINIMAL_MAINLINE_SURFACE.json](MINIMAL_MAINLINE_SURFACE.json) にある **137個の追跡ファイル**です。内訳は `src/` 配下の101ファイルと、本番の config・モデル・Docker・パッケージのファイル、パッケージに含める利用者向け補正アプリケーション、最小限の利用者向け文書、チェックアウト用の ignore 規則です。正確な配布物は、`runtime_bundle_patterns`、`distribution_support_patterns`、`distribution_metadata_patterns` の和集合です。生成される `DISTRIBUTION_PROVENANCE.json` は、ソースの識別情報、dirty の状態、配布する各ファイルのハッシュを記録します。
+配布候補は、[MINIMAL_MAINLINE_SURFACE.json](MINIMAL_MAINLINE_SURFACE.json) にある **138個の追跡ファイル**です。内訳は `src/` 配下の101ファイルと、本番の config・モデル・Docker・パッケージのファイル、パッケージに含める利用者向け補正アプリケーション、最小限の利用者向け文書、チェックアウト用の ignore 規則です。正確な配布物は、`runtime_bundle_patterns`、`distribution_support_patterns`、`distribution_metadata_patterns` の和集合です。生成される `DISTRIBUTION_PROVENANCE.json` は、ソースの識別情報、dirty の状態、配布する各ファイルのハッシュを記録します。
 
 `main_license_overlay_policy` は配布の選定には含まれません。main 候補を作るときに、封印済みの main 専用ライセンス overlay が抽出結果へ追加できるパス（ライセンス・通知ファイル）と変更できるパス（README、パッケージとモデル manifest のライセンス表示）だけを列挙します。その素材は develop に置きません（#505、#550）。[REPOSITORY_LICENSE_OPTIONS.md §7](licensing/REPOSITORY_LICENSE_OPTIONS.md) を参照してください。
 

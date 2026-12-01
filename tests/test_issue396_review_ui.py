@@ -25,6 +25,8 @@ def test_review_surface_separates_navigation_display_task_and_result_state():
     assert html.index('id="navigation"') < html.index('id="main"') < html.index('id="context"')
     assert 'id="correctionStatePanel"' in html and 'id="applicationStatus"' in html
     assert html.index('id="applicationControls"') < html.index('id="workspace"')
+    all_ids = re.findall(r'id="([^"]+)"', html)
+    assert len(all_ids) == len(set(all_ids)), "Duplicate HTML element IDs found"
 
 
 def test_review_scripts_load_in_dependency_order_and_keep_legacy_canvas_hooks():

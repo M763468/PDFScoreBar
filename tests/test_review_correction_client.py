@@ -255,7 +255,7 @@ sidebarHeader.appendChild(correctionStatePanel);
 let currentState = null;
 const context = {
   console, Promise,
-  ReviewStrings: {result: {apply: 'Generate PDF', open: 'Open PDF', previousFailure: 'See generation history', pending: 'Save first'}},
+  ReviewStrings: {result: {apply: 'Generate PDF', open: 'Open PDF', previousFailure: 'See generation history', pending: 'Save first', running: 'Generating'}},
   document: {
     getElementById(id) { return byId.get(id) || null; },
     createElement() { return node(); },
@@ -294,6 +294,10 @@ assert.equal(byId.get('applyBtn').disabled, true);
 currentState.package.counts.pending = 1;
 context.reviewApplyResult.refresh();
 assert.equal(byId.get('applicationStatus').textContent, 'Save first');
+currentState = {package: {counts: {pending:0}, last_application: {status: 'running'}}, states: []};
+context.reviewApplyResult.refresh();
+assert.equal(byId.get('applicationStatus').textContent, 'Generating');
+assert.equal(byId.get('applyBtn').disabled, true);
 """
     result = subprocess.run(
         ["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=20
@@ -308,12 +312,14 @@ const source = fs.readFileSync('tools/review_correction/app.js', 'utf8');
 function deferred() { let resolve; const promise = new Promise(r => resolve = r); return {promise, resolve}; }
 function makeContext() {
   const requests = [];
+  const previewActivity = {textContent: ''};
   const button = {attributes:{}, setAttribute(name, value){this.attributes[name] = value;}};
   const context = {
     Map, String, Object, Promise,
     provisionalNumbering: new Map(), provisionalNumberingVisible: false,
-        provisionalNumberingRevision: 0, numberingPreviewRequestId: 0,
+    provisionalNumberingRevision: 0, numberingPreviewActivity: "",
     previewNumbersBtn: button, saveStatus: {textContent:''},
+    document: {getElementById: () => previewActivity},
     reviewerCopy: key => key, draw(){}, renderItems(){},
     waitForMovementSaves: async () => {}, saveDirtyTypes: async () => {},
     fetch: () => { const request = deferred(); requests.push(request); return request.promise; },
@@ -321,10 +327,10 @@ function makeContext() {
   vm.createContext(context);
   vm.runInContext(source.slice(source.indexOf('function invalidateProvisionalNumbering()'),
     source.indexOf('function updateDirtyStatus()')), context);
-  const handlerStart = source.indexOf('previewNumbersBtn.onclick = async () => {');
+  const handlerStart = source.indexOf('function renderNumberingPreviewActivity()');
   const handlerEnd = source.indexOf('\n\ncanvas.addEventListener', handlerStart);
   vm.runInContext(source.slice(handlerStart, handlerEnd), context);
-  return {context, requests};
+  return {context, requests, previewActivity};
 }
 function response(number) {
   return {ok:true, json:async () => ({pages:[{page:0, systems:[{system:0, number}]}]})};
@@ -348,15 +354,17 @@ async function waitForRequests(requests, count) {
     assert.equal(vm.runInContext('provisionalNumbering.size', context), 0);
   }
   {
-    const {context, requests} = makeContext();
+    const {context, requests, previewActivity} = makeContext();
     const older = context.previewNumbersBtn.onclick();
     await waitForRequests(requests, 1);
-    const newer = context.previewNumbersBtn.onclick();
-    await waitForRequests(requests, 2);
-    requests[1].resolve(response(2));
-    await newer;
-    requests[0].resolve(response(1));
+    assert(context.previewNumbersBtn.disabled);
+    assert.equal(previewActivity.textContent, 'ui.previewLoading');
+    await context.previewNumbersBtn.onclick();
+    assert.equal(requests.length, 1, 'busy preview accepts only one request');
+    requests[0].resolve(response(2));
     await older;
+    assert.equal(previewActivity.textContent, '');
+    assert.equal(context.previewNumbersBtn.disabled, false);
     assert.equal(vm.runInContext('provisionalNumberingVisible', context), true);
     assert.equal(vm.runInContext('provisionalNumbering.get("0").get("0").number', context), 2);
     assert.equal(context.saveStatus.textContent, 'ui.previewReady');

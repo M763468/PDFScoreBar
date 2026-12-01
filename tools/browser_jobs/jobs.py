@@ -12,13 +12,21 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from uuid import uuid4
 
 from docker.distribution_job import _windows_job_id, run_local_job
 from src.common.file_lock import lock_exclusive_nonblocking, open_lock_file
-from src.pipeline.engine_contract import JobResult, JobStatus
+from src.pipeline.engine_contract import JobResult, JobStatus, ProgressKind
 from src.pipeline.engine_executor import FAILURE_LOGS_NAME, FAILURE_RECORD_NAME
 from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
+from src.pipeline.engine_telemetry import PDF_JOB_STAGES, SCORE_DETECTION_AFTER_SR, ProgressEstimate
+from tools.browser_jobs.timing_history import (
+    TimingHistory,
+    TimingRecord,
+    Workload,
+    runtime_identity,
+)
 from tools.review_correction.history import atomic_bytes, encoded, now, package_path
 
 JOB_ID = re.compile(r"job-[0-9a-f]{12,32}")
@@ -26,6 +34,9 @@ READY = {JobStatus.SUCCEEDED, JobStatus.REVIEW_REQUIRED}
 MAX_BYTES = DEFAULT_JOB_SAFETY_POLICY.max_pdf_bytes
 MAX_PAGES = DEFAULT_JOB_SAFETY_POLICY.max_selected_pages
 DIAGNOSTICS = (FAILURE_RECORD_NAME, FAILURE_LOGS_NAME)
+LOCAL_STAGES = (*PDF_JOB_STAGES, "local_publication")
+_DETECTION = LOCAL_STAGES.index("score_detection") + 1
+TIMING_STAGES = (*LOCAL_STAGES[:_DETECTION], SCORE_DETECTION_AFTER_SR, *LOCAL_STAGES[_DETECTION:])
 
 
 @contextmanager
@@ -52,6 +63,8 @@ class Jobs:
         self.run_job = run_job
         self.worker = ThreadPoolExecutor(max_workers=1)
         self.active = {}
+        self.timings = TimingHistory(self.uploads, runtime_identity(), len(TIMING_STAGES))
+        self.first_success = True
         self.lock = Lock()
 
     def close(self):
@@ -89,8 +102,10 @@ class Jobs:
                 ),
             )
             with self.lock:
-                self.active[job_id] = {"status": "queued"}
-            self.worker.submit(self._run, job_id, pdf, pages)
+                # Insertion order now matches executor admission, even if uploads finish out of order.
+                self.active.pop(job_id)
+                self.active[job_id] = {"status": "queued", "queued_at": monotonic()}
+                self.worker.submit(self._run, job_id, pdf, pages)
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             with self.lock:
@@ -100,16 +115,47 @@ class Jobs:
 
     def _run(self, job_id: str, pdf: Path, pages: list[int]):
         with self.lock:
-            self.active[job_id] = {"status": "running"}
+            estimate = ProgressEstimate(TIMING_STAGES, monotonic())
+            self.active[job_id] = {"status": "running", "estimate": estimate}
 
         def progress(event):
-            if event.job_id == job_id and not event.terminal:
-                with self.lock:
-                    self.active[job_id] = {"status": "running", "progress": event.to_dict()}
+            if event.job_id != job_id:
+                return
+            with self.lock:
+                at = monotonic()
+                estimate.observe(event, at)
+                if estimate.event is event and event.kind in {
+                    ProgressKind.JOB_SUCCEEDED,
+                    ProgressKind.JOB_REVIEW_REQUIRED,
+                }:
+                    estimate.enter("local_publication", at)
+
+        workload = None
+        record = None
+
+        def validated_input(meta, config_hash):
+            nonlocal workload
+            workload = Workload.validated(meta, config_hash)
+            samples, includes_startup = self.timings.references(workload)
+            with self.lock:
+                estimate.set_references(samples, includes_startup=includes_startup)
 
         try:
-            self.run_job(pdf, self.root, pages, job_id_factory=lambda: job_id, on_progress=progress)
-            self.result(job_id)
+            self.run_job(
+                pdf,
+                self.root,
+                pages,
+                job_id_factory=lambda: job_id,
+                on_progress=progress,
+                **({"on_input_validated": validated_input} if self.timings.runtime else {}),
+            )
+            result = self.result(job_id)
+            if result.status in READY and workload is not None:
+                with self.lock:
+                    sample = estimate.measured(monotonic())
+                    if sample is not None:
+                        record = TimingRecord(workload, self.first_success, sample)
+                        self.first_success = False
         except Exception:
             logging.exception("Local job %s failed before result publication", job_id)
             try:
@@ -119,6 +165,41 @@ class Jobs:
         finally:
             with self.lock:
                 self.active.pop(job_id, None)
+        if record is not None:
+            self.timings.add(record)
+
+    def _active_snapshot(self):
+        with self.lock:
+            at = monotonic()
+            active = {}
+            queued = 0
+            time_until_start = None
+            for job_id, job in self.active.items():
+                if job["status"] == "running":
+                    estimate = job["estimate"]
+                    view = estimate.snapshot(at)
+                    active[job_id] = {"status": "running", "activity": view}
+                    time_until_start = view["remaining_seconds"]
+                    event = estimate.event
+                    if event is not None and not event.terminal:
+                        progress = event.to_dict()
+                        progress.pop("detail_code", None)
+                        if progress.get("unit") != "page":
+                            for field in ("unit", "completed_units", "total_units"):
+                                progress.pop(field, None)
+                        active[job_id]["progress"] = progress
+            for job_id, job in self.active.items():
+                if job["status"] == "queued":
+                    queued += 1
+                    active[job_id] = {
+                        "status": "queued",
+                        "queue_position": queued,
+                        "waiting_seconds": int(at - job["queued_at"]),
+                        "start_remaining_seconds": time_until_start if queued == 1 else None,
+                    }
+                elif job["status"] == "uploading":
+                    active[job_id] = {"status": "uploading"}
+            return active
 
     def result(self, job_id: str) -> JobResult:
         """Load a saved result; OSError or ValueError means it is missing or invalid."""
@@ -173,8 +254,7 @@ class Jobs:
             for path in parent.iterdir()
             if JOB_ID.fullmatch(path.name) and not path.is_symlink() and path.is_dir()
         }
-        with self.lock:
-            active = self.active.copy()
+        active = self._active_snapshot()
         jobs = []
         for job_id in ids:
             try:
@@ -194,7 +274,7 @@ class Jobs:
                 "status": "interrupted",
             }
             if job_id in active:
-                if metadata:
+                if metadata and active[job_id]["status"] != "uploading":
                     jobs.append({**job, **active[job_id]})
                 continue
             try:

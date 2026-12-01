@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from itertools import pairwise
+from statistics import median
 from typing import Any, Iterator
 
 from src.pipeline.engine_contract import (
@@ -19,6 +21,9 @@ from src.pipeline.engine_contract import (
 )
 
 logger = logging.getLogger(__name__)
+
+SR_COMPLETED_DETAIL_CODE = "detection.sr_completed"
+SCORE_DETECTION_AFTER_SR = "score_detection_after_sr"
 
 TELEMETRY_SUMMARY_SCHEMA = "pdfscorebar.engine.telemetry_summary.v1"
 
@@ -411,4 +416,156 @@ class TelemetryRecorder:
             "job_id": self.job_id,
             "stage_spans": [dict(span) for span in self._stage_spans],
             "resources": self.job_resources(),
+        }
+
+
+# The default executor's PDF route. Both artifact spans belong to one step.
+# Config-first callers with optional stages should supply their own plan.
+PDF_JOB_STAGES = (
+    "job",
+    "input_validation",
+    "pdf_render",
+    "score_detection",
+    "measure_construction",
+    "measure_number_recognition",
+    "numbering",
+    "artifact_materialization",
+)
+
+
+class ProgressEstimate:
+    """Project ordered telemetry onto a caller's plan and comparable measured runs.
+
+    Times are monotonic seconds from the caller's clock. Boundaries use observed
+    starts, so gaps between engine spans are included in the preceding step.
+    Terminal disposition and any post-engine work belong to the caller.
+    """
+
+    def __init__(
+        self,
+        stages: tuple[str, ...],
+        started: float,
+    ) -> None:
+        self.stages = stages
+        self.visible_stages = tuple(dict.fromkeys(self._visible_stage(stage) for stage in stages))
+        self.starts = [started]
+        self.last_event: float | None = None
+        self.event: ProgressEvent | None = None
+        self.stage = stages[0]
+        self.position: int | None = 0
+        self.samples: tuple[tuple[float, ...], ...] = ()
+        self.includes_startup = False
+
+    def set_references(
+        self, samples: tuple[tuple[float, ...], ...], *, includes_startup: bool
+    ) -> None:
+        self.samples = (
+            samples
+            if len(samples) >= 3 and all(len(sample) == len(self.stages) for sample in samples)
+            else ()
+        )
+        self.includes_startup = includes_startup
+
+    @staticmethod
+    def _visible_stage(stage: str) -> str:
+        return "score_detection" if stage == SCORE_DETECTION_AFTER_SR else stage
+
+    def enter(self, stage: str, at: float) -> None:
+        if stage == self.stage:
+            return
+        self.stage = stage
+        if self.position is None:
+            return
+        next_position = self.position + 1
+        if next_position == len(self.stages) or stage != self.stages[next_position]:
+            self.position = None
+            return
+        self.position = next_position
+        self.starts.append(at)
+
+    def observe(self, event: ProgressEvent, at: float) -> None:
+        if self.event is not None and (
+            self.event.terminal or event.sequence <= self.event.sequence
+        ):
+            return
+        self.event = event
+        self.last_event = at
+        if event.kind is ProgressKind.STAGE_STARTED:
+            self.enter(event.stage_id, at)
+        elif (
+            event.kind is ProgressKind.STAGE_PROGRESS
+            and event.stage_id == "score_detection"
+            and event.detail_code == SR_COMPLETED_DETAIL_CODE
+            and SCORE_DETECTION_AFTER_SR in self.stages
+        ):
+            self.enter(SCORE_DETECTION_AFTER_SR, at)
+        elif not event.terminal and event.stage_id != self._visible_stage(self.stage):
+            # A dropped start notification leaves the actual current stage visible.
+            self.stage = event.stage_id
+            self.position = None
+
+    def measured(self, finished: float) -> tuple[float, ...] | None:
+        if self.position != len(self.stages) - 1:
+            return None
+        return self._durations(finished)
+
+    def _durations(self, at: float) -> tuple[float, ...]:
+        return tuple(end - start for start, end in pairwise([*self.starts, at]))
+
+    def _forecast(self, at: float, position: int) -> tuple[float | None, list[int] | None]:
+        if not self.samples:
+            return None, None
+        if not self.includes_startup and "score_detection" in self.stages[position:]:
+            return None, None
+
+        current_age = at - self.starts[-1]
+        current_times = [sample[position] for sample in self.samples]
+        # Include half the observed spread on each side. Similar inputs
+        # still vary in complexity and a cohort can be as small as three scores.
+        if current_age > max(current_times) + (max(current_times) - min(current_times)) / 2:
+            return None, None
+        remaining = [
+            max(0, sample[position] - current_age) + sum(sample[position + 1 :])
+            for sample in self.samples
+        ]
+        spread = max(remaining) - min(remaining)
+        lower = max(0.0, min(remaining) - spread / 2)
+        upper = max(remaining) + spread / 2
+        if upper <= 0 or upper - lower > max(60, median(remaining) / 2):
+            return None, None
+
+        completed = self.starts[-1] - self.starts[0]
+        predicted_work = median(sum(sample[position:]) for sample in self.samples)
+        fraction = min(0.99, completed / (completed + predicted_work)) if predicted_work else None
+        # Completed time is actual, while unfinished time uses comparable
+        # stage timings. Fractions change at a stage boundary, not on a timer.
+        return fraction, [math.floor(lower), math.ceil(upper)]
+
+    def snapshot(self, at: float) -> dict:
+        position = self.position
+        fraction = remaining = None
+        stopped = self.event is not None and self.event.kind in {
+            ProgressKind.JOB_FAILED,
+            ProgressKind.JOB_CANCELLED,
+        }
+        if not stopped and position is not None:
+            fraction, remaining = self._forecast(at, position)
+        stage = self._visible_stage(self.stage)
+        visible_position = self.visible_stages.index(stage) if position is not None else None
+        return {
+            "stage_id": stage,
+            **({"detection_images_ready": True} if self.stage == SCORE_DETECTION_AFTER_SR else {}),
+            "stage_number": visible_position + 1 if visible_position is not None else None,
+            "stage_count": len(self.visible_stages) if visible_position is not None else None,
+            "remaining_stages": (
+                list(self.visible_stages[visible_position + 1 :])
+                if visible_position is not None
+                else None
+            ),
+            "elapsed_seconds": max(0, int(at - self.starts[0])),
+            "last_event_seconds": (
+                max(0, int(at - self.last_event)) if self.last_event is not None else None
+            ),
+            "overall_fraction": fraction,
+            "remaining_seconds": remaining,
         }

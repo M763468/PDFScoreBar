@@ -137,7 +137,13 @@ outputs: {}
 def test_executor_publishes_only_contract_artifacts(executor_fixture):
     build, artifact_root = executor_fixture
     events = []
-    result = build("job-success")(
+    observed = []
+
+    def timing_observer(meta, config_hash):
+        observed.append((meta.selected_pages, meta.total_render_pixels, config_hash))
+        raise OSError("timing history unavailable")
+
+    result = build("job-success", on_input_validated=timing_observer)(
         JobRequest(
             input={"kind": "local_path", "reference": "score.pdf"},
             output_profile=OutputProfile.REVIEW,
@@ -150,6 +156,11 @@ def test_executor_publishes_only_contract_artifacts(executor_fixture):
     assert result.status is JobStatus.SUCCEEDED
     assert result.pages == {"requested": 1, "processed": 1, "skipped": 0}
     assert result.caller_reference == "caller-1"
+    assert len(observed) == 1
+    selected, pixels, digest = observed[0]
+    assert selected == (1,)
+    assert pixels > 0
+    assert len(digest) == 64
     validate_progress_sequence(events)
     assert events[-1].kind is ProgressKind.JOB_SUCCEEDED
 

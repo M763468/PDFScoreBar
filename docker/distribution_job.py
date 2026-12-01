@@ -147,6 +147,7 @@ def run_local_job(
     *,
     job_id_factory=None,
     on_progress=None,
+    on_input_validated=None,
     executor_factory=None,
 ) -> JobResult:
     """Run one v1 job and publish its prepared local review once."""
@@ -160,6 +161,7 @@ def run_local_job(
         artifact_root=output_root,
         source_commit=os.environ.get("PDFSCORE_HOST_SOURCE_COMMIT"),
         **({"job_id_factory": job_id_factory} if job_id_factory is not None else {}),
+        **({"on_input_validated": on_input_validated} if on_input_validated is not None else {}),
     )
     result = executor(
         JobRequest(

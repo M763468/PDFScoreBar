@@ -34,6 +34,7 @@ from src.pipeline.engine_input_safety import (
     DEFAULT_JOB_SAFETY_POLICY,
     InputSafetyError,
     JobSafetyPolicy,
+    ValidatedPdfMetadata,
     resolve_local_input_path,
     validate_local_pdf,
     validate_output_name,
@@ -300,6 +301,7 @@ class PipelineJobExecutor:
         review_materializer: Callable[..., Mapping[str, Any]] | None = None,
         final_materializer: Callable[..., Mapping[str, Any]] | None = None,
         sample_resources: bool = False,
+        on_input_validated: Callable[[ValidatedPdfMetadata, str], None] | None = None,
     ) -> None:
         self.input_root = Path(input_root).resolve()
         self.artifact_root = Path(artifact_root).resolve()
@@ -312,6 +314,7 @@ class PipelineJobExecutor:
         self.review_materializer = review_materializer
         self.final_materializer = final_materializer
         self.sample_resources = sample_resources
+        self.on_input_validated = on_input_validated
 
     def __call__(
         self, request: JobRequest, *, on_progress: ProgressCallback | None = None
@@ -578,6 +581,14 @@ class PipelineJobExecutor:
                 )
             meta = staged_meta
             requested = len(meta.selected_pages)
+            if self.on_input_validated is not None:
+                try:
+                    config_hash = hashlib.sha256(
+                        json.dumps(config, sort_keys=True).encode("utf-8")
+                    ).hexdigest()
+                    self.on_input_validated(meta, config_hash)
+                except Exception:
+                    logger.warning("Could not provide job timing metadata.", exc_info=True)
 
             stage = "attempt_setup"
             explicit_output_name = request.config_overrides.get("output_name")

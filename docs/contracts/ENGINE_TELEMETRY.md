@@ -93,6 +93,7 @@ Current config-first codes include:
 | --- | --- |
 | pdf_render.page_prepared | one rendered/resized in-memory page is prepared; emitted immediately after that page render completes |
 | detection.source_generation_and_scoring | coarse dense/standard detection span |
+| detection.sr_completed | the batch of upscaled score images has been prepared and verified; score recognition continues |
 | measure_construction.page_completed | one page completed base construction/numbering work |
 | mmr.page_completed | one prepared page completed MMR batch output |
 | mmr.skipped_missing_numbering_base | MMR could not process that page because its required base numbering artifact was absent |
@@ -310,3 +311,41 @@ because candidate generation, routing, numerical behavior, and output semantics 
 If later work moves telemetry inside numerically sensitive GPU kernels, changes process/model
 lifetime or scheduling, or changes outputs, validation must be reclassified under
 `docs/dev/VALIDATION_POLICY.md`.
+
+## 10. Local browser progress projection (#561)
+
+`ProgressEstimate` consumes v1 events and a caller-supplied plan. The launcher groups the two
+artifact materialization spans and appends local publication after successful engine termination.
+The observed `detection.sr_completed` boundary splits detection timing without adding a numbered
+step. Unexpected stage order keeps the observed stage visible and makes the plan and estimate
+unavailable. Saved `result.json` remains authoritative for terminal status.
+
+The launcher measures monotonic wall time from worker entry to verified publication. It retains
+up to 50 successful full timings in a local JSON file in the results directory. The file contains
+a runtime identity, a configuration digest, a local input digest for deduplication, selected page
+count, render pixel counts, the first complete success of each session flag, and phase durations.
+The runtime identity requires the distribution build identity and one observable NVIDIA GPU and
+driver. If incompatible, unreadable, or unwritable, the history is optional and results are
+published normally. History is never returned in the jobs API.
+
+The three closest distinct scores excluding the current input are selected by the largest ratio
+across page count, average pixels per page and maximum page pixels. Each ratio is limited to 1.5.
+Observed durations are used directly. If detection preparation remains, the reference set needs
+both a first-in-session and subsequent sample. Once the engine confirms the SR batch has
+finished, the forecast can use remaining detection time and subsequent phases independently of
+the preparation time. The application does not infer a GPU cache hit from a session number.
+
+Each reference supplies its remaining time, subtracting elapsed time from the present phase and
+including the later phases. The displayed range uses the minimum and maximum with half of
+their observed spread added to each end. Forecasts are withheld when the phase outlasts the
+observed phase maximum plus half its spread, or when the range width exceeds the greater of
+60 seconds and half the median remaining time. Overall progress uses actual time in completed
+phases divided by that time plus median predicted work for the unfinished phases, capped at 99%.
+Only phase transitions advance the fraction. The queue head can use the running job's range as
+its estimated time to start. Time since the last engine notification measures event receipt.
+
+`GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining
+stages and timing fields. `remaining_seconds` and the queued job's `start_remaining_seconds`
+are pairs of lower and upper bounds in seconds, or null. The browser rounds the bounds out to
+whole minutes and uses its own translated labels. Correction requests use the existing review
+service and its locking rules.

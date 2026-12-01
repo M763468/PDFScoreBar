@@ -15,8 +15,10 @@ import re
 import socket
 import sys
 import tempfile
+from functools import cached_property
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qs, urlparse
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -29,6 +31,8 @@ from src.pipeline.review.manual_correction_handoff import (  # noqa: E402
     build_manual_gui_config,
     load_manual_correction_handoff,
 )
+from src.pipeline.steps.barlines import apply_barline_overrides, normalize_barlines
+from src.pipeline.steps.manual_corrections import barline_construction_overrides
 from tools.review_correction.application import (
     CorrectionApplication,
     describe_page_structure,
@@ -133,7 +137,8 @@ class ReviewPackage:
         if set(self.reads.values()) & set(self.writes.values()):
             raise ValueError("Correction outputs overlap review artifacts")
         payload = load_manual_correction_handoff(handoff)
-        if payload.get("resume"):
+        self.resume = payload.get("resume")
+        if self.resume:
             rel = payload["resume"]["input_pdf"]
             self.reads[rel] = package_path(self.root, rel)
             if payload["resume"].get("background_pdf"):
@@ -143,6 +148,23 @@ class ReviewPackage:
         self.history = CheckpointStore(self)
         # Rebuilt page geometry, keyed by its exact inputs.
         self.structure_cache: dict = {}
+
+    def session_info(self, session: str | None) -> dict:
+        if not self.resume:
+            return {"id": session, "annotations": False}
+        return {"id": session, "annotations": self.has_annotations}
+
+    @cached_property
+    def has_annotations(self) -> bool | None:
+        from tools.review_correction.resume import fitz
+
+        rel = self.resume.get("background_pdf") or self.resume["input_pdf"]
+        try:
+            with fitz.open(self.readable(rel)) as pdf:
+                return any(page.first_annot is not None for page in pdf)
+        except (OSError, ValueError, RuntimeError):
+            LOGGER.exception("Could not inspect review annotations")
+            return None
 
     def _resolve(self, rel: str) -> Path:
         if not isinstance(rel, str) or Path(rel).is_absolute():
@@ -191,6 +213,9 @@ class ReviewPackage:
                 result = self._record_correction(page, kind, items)
                 result["checkpoint_id"] = self.history.capture()
                 return result
+            except _ReviewHTTPError:
+                # A rejected barline removal has not modified any files.
+                raise
             except Exception as exc:
                 for rel, data in previous.items():
                     path = self.writable(rel)
@@ -233,6 +258,8 @@ class ReviewPackage:
             existing = _load_items(path, kind)
             merged = [item for item in existing if str(item.get("page")) != str(page)] + items
             config = next(p for p in self.pages if str(p["page"]) == str(page))
+            if kind == "barline_construction":
+                self._validate_new_barline_removals(config, existing, items)
             manual_movement = kind == "movement_boundary" and not config.get(
                 "movement_boundary_evidence"
             )
@@ -292,6 +319,35 @@ class ReviewPackage:
             "page_count": len(items),
         }
 
+    def _validate_new_barline_removals(self, config: dict, existing: list, items: list) -> None:
+        # Saved no-op corrections must remain readable and removable. Validate only
+        # newly submitted removals, in the same order as the correction engine.
+        page = config["page"]
+        previous = [
+            item
+            for item in existing
+            if item.get("op") == "remove_barline" and str(item.get("page")) == str(page)
+        ]
+        new_removals = set()
+        for index, item in enumerate(items):
+            if item.get("op") == "remove_barline":
+                if item in previous:
+                    previous.remove(item)
+                else:
+                    new_removals.add(index)
+        if not new_removals:
+            return
+
+        rel = config.get("barlines")
+        boxes = normalize_barlines(json.loads(self.readable(rel).read_bytes())) if rel else []
+        for index, item in enumerate(items):
+            overrides = barline_construction_overrides({"items": [item]})
+            boxes, stats = apply_barline_overrides(boxes, overrides, page_index=page)
+            if index in new_removals and (
+                not stats["remove_requests"] or stats["unmatched_remove"]
+            ):
+                raise _ReviewHTTPError(422, "No barline matches the new removal")
+
 
 def _payload(kind: str, items: list) -> dict:
     return {"schema_version": 1, "correction_type": kind, "items": items}
@@ -346,6 +402,8 @@ def _load_boxes(path: Path) -> list[dict]:
 
 
 class ReviewHandler(BaseHTTPRequestHandler):
+    timeout = 15
+
     def _trusted_host(self) -> bool:
         # A loopback bind alone does not stop browser requests sent through DNS rebinding.
         if self.headers.get("Host") != f"127.0.0.1:{self.server.server_port}":
@@ -436,7 +494,9 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 raise _ReviewHTTPError(404, "Review session not found")
             try:
                 package = ReviewPackage(path)
-                application = CorrectionApplication(package, path)
+                application = CorrectionApplication(
+                    package, path, publication_lock=self.server.review_lock
+                )
             except (ValueError, OSError, KeyError, TypeError, json.JSONDecodeError):
                 LOGGER.exception("Failed to open review session %s", session)
                 raise _ReviewHTTPError(404, "Review session unavailable") from None
@@ -456,6 +516,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
             "/correction_state.js": "correction_state.js",
         }
         if parsed.path in assets:
+            # Validate the navigation URL before serving the editor or loading scripts.
+            if parsed.path == "/" and "?" in self.path:
+                try:
+                    if not re.fullmatch(r"session=s_[0-9a-f]{32}", parsed.query):
+                        raise _ReviewHTTPError(400, "Invalid review session")
+                    with self.server.review_lock:
+                        self._context()
+                except _ReviewHTTPError as exc:
+                    self.send_error(
+                        exc.status,
+                        exc.message,
+                        explain="Reopen the full saved session URL. 保存したセッションURLを開き直してください。",
+                    )
+                    return
             try:
                 self._file(UI_ROOT / assets[parsed.path])
             except FileNotFoundError:
@@ -465,6 +539,10 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 LOGGER.exception("Could not read review interface asset for %s", parsed.path)
                 self.send_error(500, "Could not load review interface")
             return
+        with self.server.review_lock:
+            self._get_review(parsed)
+
+    def _get_review(self, parsed) -> None:
         try:
             package, application = self._context()
         except _ReviewHTTPError as exc:
@@ -514,7 +592,8 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 self.send_error(500, "Could not read the corrected final PDF")
             return
         if parsed.path == "/api/pages":
-            self._json({"pages": package.pages})
+            session = parse_qs(parsed.query).get("session", [None])[0]
+            self._json({"pages": package.pages, "session": package.session_info(session)})
             return
         if parsed.path == "/api/state":
             try:
@@ -618,10 +697,7 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if not self._trusted_write():
             return
-        package: ReviewPackage | None = None
-        config: dict | None = None
         try:
-            package, application = self._context()
             raw_size = self.headers.get("Content-Length", "0")
             if not re.fullmatch(r"[0-9]{1,12}", raw_size):
                 raise _ReviewHTTPError(400, "Invalid request size")
@@ -635,6 +711,18 @@ class ReviewHandler(BaseHTTPRequestHandler):
                 raise _ReviewHTTPError(400, "Invalid JSON request body") from None
             if not isinstance(payload, dict):
                 raise _ReviewHTTPError(400, "Request body must be an object")
+        except _ReviewHTTPError as exc:
+            self.send_error(exc.status, exc.message)
+            return
+        # The socket read occurs before acquiring the state lock.
+        with self.server.review_lock:
+            self._post_review(parsed, payload)
+
+    def _post_review(self, parsed, payload: dict) -> None:
+        package: ReviewPackage | None = None
+        config: dict | None = None
+        try:
+            package, application = self._context()
             if parsed.path in {"/api/checkpoints", "/api/legacy/import", "/api/resume"}:
                 snap = package.state.snapshot()
                 if snap["package"]["counts"]["pending"] or package.state.record_errors:
@@ -857,10 +945,15 @@ class LocalThreadingHTTPServer(_ExclusivePort, ThreadingHTTPServer):
 
 def create_server(handoff: Path, *, port: int = 8010) -> HTTPServer:
     package = ReviewPackage(handoff)
-    server = LocalHTTPServer(("127.0.0.1", port), ReviewHandler)
+    server = LocalThreadingHTTPServer(("127.0.0.1", port), ReviewHandler)
+    # Let active saves finish when the standalone process or server closes.
+    server.daemon_threads = False
+    server.review_lock = Lock()
     server.sessions = {}
     server.package = package
-    server.application = CorrectionApplication(package, handoff)
+    server.application = CorrectionApplication(
+        package, handoff, publication_lock=server.review_lock
+    )
     return server
 
 

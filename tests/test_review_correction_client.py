@@ -24,7 +24,7 @@ const source=fs.readFileSync('tools/review_correction/correction_state.js','utf8
 vm.runInContext(source.slice(source.indexOf('  function render(state)'),source.indexOf('  async function refresh()')),context);
 const state={package:{status:'mixed',counts:{pending:1,recorded:1,error:1}},states:[
   {page:0,correction_type:'mmr_measure_span',edit_status:'pending',recording_status:'recorded'},
-  {page:0,correction_type:'barline_construction',edit_status:'none',recording_status:'recorded',error:'disk full'},
+  {page:0,correction_type:'barline_construction',edit_status:'none',recording_status:'recorded',error:'disk full',recording_error:'disk full'},
   {page:1,correction_type:'mmr_measure_span',edit_status:'none',recording_status:'recorded'},
 ]};
 context.render(state);
@@ -109,6 +109,7 @@ for (const [start,end] of [
   ['function baseMmrMap(', 'function updateSelectionMeta('],
   ['function renderMmrRows(', 'function movementCandidateAt('],
   ['function updateOps(', 'function updateControlState('],
+  ['function clearBarlineInteraction(', 'function resetView('],
   ['function startRestCountReview(', 'function switchPage('],
 ]) vm.runInContext(source.slice(source.indexOf(start),source.indexOf(end)), context);
 Object.defineProperty(context.opSelect, 'innerHTML', {set(){this.value = '';}});
@@ -251,15 +252,16 @@ function node(initialId = '') {
 const sidebarHeader = node('sidebarHeader');
 const correctionStatePanel = node('correctionStatePanel');
 sidebarHeader.appendChild(correctionStatePanel);
+let currentState = null;
 const context = {
   console, Promise,
-  ReviewStrings: {result: {apply: 'Generate PDF', open: 'Open PDF'}},
+  ReviewStrings: {result: {apply: 'Generate PDF', open: 'Open PDF', previousFailure: 'See generation history', pending: 'Save first'}},
   document: {
     getElementById(id) { return byId.get(id) || null; },
     createElement() { return node(); },
   },
   reviewCorrectionState: {
-    get() { return null; }, ready() { return Promise.resolve(); }, refresh() { return Promise.resolve(); },
+    get() { return currentState; }, ready() { return Promise.resolve(); }, refresh() { return Promise.resolve(); },
   },
   addEventListener() {},
   fetch: async () => ({ok: true}),
@@ -279,6 +281,19 @@ assert(sidebarHeader.children.includes(controls));
 assert.equal(byId.get('applyBtn').parentNode, controls);
 assert.equal(byId.get('openResultBtn').parentNode, controls);
 assert.equal(byId.get('applicationStatus').parentNode, controls);
+currentState = {
+  package: {counts: {pending: 0}, last_application: {status: 'failed', error: 'engine key (5, 0, 1)'}},
+  states: [{application_status: 'error', error: 'engine key (5, 0, 1)'}],
+};
+context.reviewApplyResult.refresh();
+assert.equal(byId.get('applicationStatus').textContent, 'See generation history');
+assert.equal(byId.get('applyBtn').disabled, false);
+currentState.states[0].recording_error = 'disk full';
+context.reviewApplyResult.refresh();
+assert.equal(byId.get('applyBtn').disabled, true);
+currentState.package.counts.pending = 1;
+context.reviewApplyResult.refresh();
+assert.equal(byId.get('applicationStatus').textContent, 'Save first');
 """
     result = subprocess.run(
         ["node", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=20

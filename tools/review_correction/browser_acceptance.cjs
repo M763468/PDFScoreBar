@@ -21,7 +21,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       if (data.pages.length < 3) throw new Error('Empty-page case requires three source pages');
       emptyNumberingPath = data.pages[1].numbering;
       emptyEvidencePath = data.pages[1].movement_boundary_evidence;
-      await route.fulfill({response, json: {pages: data.pages.slice(0, 3)}});
+      await route.fulfill({response, json: {...data, pages: data.pages.slice(0, 3)}});
     });
     await emptyPageCase.route('**/api/template**', async route => {
       const requestedPath = new URL(route.request().url()).searchParams.get('path');
@@ -79,23 +79,45 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     await page.waitForFunction(() => selectedMeasure === measures[0]);
 
     await page.locator('#typeSelect').selectOption('barline_construction');
-    await page.waitForFunction(() => barlines.length > 0);
-    const firstBarlinePoint = await page.evaluate(() => {
-      const box = barlines[0].bbox;
+    await page.locator('#opSelect').selectOption('remove_barline');
+    await page.waitForFunction(() => barlines.length > 0 && layoutStatus === 'ready');
+    const barlinePoint = box => page.evaluate(box => {
       const point = imgToCanvas({x: (box[0] + box[2]) / 2, y: (box[1] + box[3]) / 2});
       const rect = canvas.getBoundingClientRect();
       return {x: rect.left + point.x * rect.width / canvas.width, y: rect.top + point.y * rect.height / canvas.height};
-    });
-    await page.mouse.click(firstBarlinePoint.x, firstBarlinePoint.y);
-    // Overlapping boxes at the same position select the topmost one.
-    await page.waitForFunction(() => selectedBarline !== null);
+    }, box);
+    const firstBarline = await page.evaluate(() => barlines[0].bbox);
+    const clickBarline = async box => {
+      const point = await barlinePoint(box);
+      await page.mouse.click(point.x, point.y);
+    };
+    if (await page.locator('#showBarlineNumbersToggle').isChecked()) {
+      throw new Error('Barline numbers should be hidden initially');
+    }
+    await page.locator('#opSelect').selectOption('add_barline');
+    await clickBarline(firstBarline);
+    if (await page.evaluate(() => draftBBox !== null) || !await page.locator('#addItemBtn').isDisabled()) {
+      throw new Error('A click created a barline draft');
+    }
     await page.locator('#opSelect').selectOption('remove_barline');
+    await clickBarline(firstBarline);
+    await page.waitForFunction(() => selectedBarline !== null);
+    const removedBarline = await page.evaluate(() => selectedBarline.bbox);
     const barlineCount = await page.evaluate(() => barlines.length);
-    await page.locator('#addItemBtn').click();
-    // Barline changes save immediately and redraw the measure boxes and barlines.
-    await page.waitForFunction((count) => dirtyTypes.size === 0 && layoutStatus === 'ready' &&
-      layout?.structure_changed && barlines.length < count &&
-      window.reviewCorrectionState.get().package.counts.pending === 0, barlineCount);
+    const recordRemoval = async () => {
+      await page.locator('#addItemBtn').click();
+      await page.waitForFunction((count) => !barlineCommitInFlight && dirtyTypes.size === 0 &&
+        layoutStatus === 'ready' && layout?.structure_changed && barlines.length < count &&
+        window.reviewCorrectionState.get().package.counts.pending === 0, barlineCount);
+    };
+    await recordRemoval();
+    await clickBarline(removedBarline);
+    await page.waitForFunction(() => selectedItemIndex !== null);
+    await page.locator('#deleteItemBtn').click();
+    await page.waitForFunction((count) => !barlineCommitInFlight && barlines.length === count &&
+      layoutStatus === 'ready' && dirtyTypes.size === 0, barlineCount);
+    await clickBarline(removedBarline);
+    await recordRemoval();
     if (await page.evaluate(() => pageConflicts.length)) throw new Error('Unexpected correction conflict');
     const correctedMeasure = await firstMeasurePoint();
 
@@ -133,7 +155,7 @@ const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
       throw new Error('Numbering preview is not exposed as active');
     }
     await page.locator('#applyBtn').click();
-    await page.waitForFunction(() => window.reviewCorrectionState.get().package.current_result, {timeout: 180000});
+    await page.waitForFunction(() => window.reviewCorrectionState.get().package.current_result, null, {timeout: 180000});
     const applied = await page.evaluate(() => window.reviewCorrectionState.get());
     const response = await page.request.get(new URL(await page.locator('#openResultBtn').getAttribute('href'), url).href);
     const pdf = await response.body();

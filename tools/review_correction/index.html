@@ -75,6 +75,7 @@
     </div>
     <div class="spacer"></div>
     <div id="applicationControls">
+      <p class="small" id="sessionInfo"></p>
       <div class="row">
         <button id="saveBtn" class="btn" data-copy="save">Save this page</button>
         <button id="applyBtn" class="btn" data-copy="result.apply">Generate corrected PDF</button>
@@ -109,7 +110,7 @@
         <strong data-copy="display">Score display</strong>
         <label><input id="showMeasuresToggle" type="checkbox" checked /><span data-copy="measures">Measures</span></label>
         <label><input id="showBarlinesToggle" type="checkbox" checked /><span data-copy="barlines">Barlines</span></label>
-        <label><input id="showBarlineNumbersToggle" type="checkbox" checked /><span data-copy="barlineNumbers">Line numbers</span></label>
+        <label><input id="showBarlineNumbersToggle" type="checkbox" /><span data-copy="barlineNumbers">Line numbers</span></label>
         <label><input id="showLabelsToggle" type="checkbox" /><span data-copy="labels">Labels</span></label>
         <label><input id="showBaseToggle" type="checkbox" checked /><span data-copy="baseState">Original grouping</span></label>
         <label><input id="showManualToggle" type="checkbox" checked /><span data-copy="manualState">Your changes</span></label>
@@ -118,6 +119,7 @@
       </div>
       <div id="viewportControls" class="row" style="margin:0;padding:6px 12px;background:#fff">
         <button id="panModeBtn" class="btn" type="button" aria-pressed="false" data-copy="pan">Move page</button>
+        <span class="small" data-copy="panShortcut">Hold Ctrl and drag to move the score</span>
         <button id="fitPageBtn" class="btn" type="button" data-copy="fitPage">Fit page</button>
       </div>
       <div id="canvasViewport"><canvas id="canvas" tabindex="0" aria-label="Score review canvas" data-copy-aria="aria.canvas"></canvas></div>
@@ -151,8 +153,7 @@
           <button id="exportMovementBtn" class="btn" style="display:none" data-copy="finishMovement">Finish movement review</button>
         </div>
         <div class="row" id="actionRow">
-          <button id="selectModeBtn" class="btn active" data-copy="select">Select target</button>
-          <button id="drawModeBtn" class="btn" data-copy="draw">Draw barline</button>
+          <button id="discardDraftBtn" type="button" class="btn" hidden data-copy="ui.discardDraft">Discard draft</button>
           <button id="addItemBtn" class="btn" data-copy="stage">Record change</button>
           <button id="deleteItemBtn" class="btn" disabled data-copy="remove">Remove recorded change</button>
         </div>
@@ -180,7 +181,7 @@
         <p class="small" data-copy="ui.movementPrompt">Choose a system to review its movement boundary.</p>
         <div class="small" id="movementPageStatus"></div>
         <p class="small" data-copy="help.pages">Visible page, system, and measure numbers start at 1. Saved correction indices keep their existing format.</p>
-        <p class="small" data-copy="help.overlays">Selected objects and active drafts remain visible when overlays are hidden. Barlines can be selected or drawn; other changes use the selected score target.</p>
+        <p class="small" data-copy="help.overlays">Selected objects and active drafts remain visible when overlays are hidden. Choose the barline operation first. For other changes, select the target on the score.</p>
         <p class="small" data-copy="help.movement">Movement decisions apply before the selected system. Movement decisions are saved immediately.</p>
         <div class="legend">
           <span><i class="dot" style="background:#3aa3ff"></i> <span data-copy="help.legendMeasure">Measure</span></span><span><i class="dot" style="background:#46c46b"></i> <span data-copy="help.legendOriginal">Original</span></span>

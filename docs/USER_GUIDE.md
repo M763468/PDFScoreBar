@@ -228,7 +228,7 @@ Run from WSL2 and open the same URL in a Windows or WSL browser. The application
 to container loopback and validates Host/Origin. This route has been checked on Windows with
 WSL2 and an NVIDIA GPU only; Docker Engine for Linux remains the primary installation route.
 
-Review page images and numbering. Record barline, measure, or MMR changes using Save;
+Review page images and numbering. Record measure and multi-measure rest changes using Save;
 confirm any supplied movement-boundary evidence and finalize it before applying.
 The application shows recorded and pending edits separately. Generate the corrected PDF
 through the application, wait for completion, and use its result link to open/download it.
@@ -238,16 +238,20 @@ Pending edits and errors must be resolved before applying.
 
 Fix barlines before setting rest counts on the affected measures.
 
-1. Choose **Barline** (**小節線**) as the correction type. To add a missed barline, choose
-   **Add barline** (**小節線を追加**), switch to **Draw barline** (**小節線を描画**), drag
-   across the printed line and choose **Add change** (**修正を追加**). To remove an extra
-   one, choose **Remove barline**, select it and choose **Add change**.
+1. Choose **Barline** (**小節線**) as the correction type. For a missed line, choose
+   **Add barline**, drag along the printed line, then choose **Add change**.
+   **Discard draft** or Escape clears the drawing. For an extra line, choose
+   **Remove barline**, click the existing line, then choose **Add change**.
 2. The change is saved at once. The blue measure boxes and green barlines are redrawn in
-   the layout that numbering will use. To undo it, select it under **Barline changes** and
-   choose **Remove change** (**修正を取り消す**).
+   the layout that numbering will use. Click an added or removed line marked on the score
+   and choose **Remove recorded change**. You can also select it under **Barline changes**.
 3. Switch to **Multi-measure rest** and set the printed count on the new box. A measure next
    to the changed barline shows that its rest count has not been read yet;
    **Preview numbering** reads it. Check it against the score or set it yourself.
+
+Hold Ctrl and drag to move the score during selection or drawing. Barline IDs are
+hidden by default. **Preview numbering** shows the provisional number at each row start
+on the displayed page, with row-start 1 omitted as in the generated PDF.
 
 If a measure that already has a rest-count correction is split or joined, the correction is
 not applied or discarded automatically. **Corrections that need a decision**
@@ -303,8 +307,10 @@ To continue a saved correction state on an annotated copy of the original PDF, o
 **Saved history / resume** (**保存履歴・再開**). Save pending edits, optionally give the
 checkpoint a name, and choose **Save checkpoint**. Select a saved checkpoint, choose
 an annotated PDF (up to 32 MB), then choose **Resume in new session**. The original
-review remains separate; the browser URL identifies the resumed session and can be
-reopened after server restart. Saves also retain checkpoints automatically.
+review remains separate. Save the full resumed-session URL to reopen it after server
+restart. An incomplete or unknown session URL shows an error. Above the PDF generation
+controls, check the active review or session ID and whether the generated PDF will
+include annotations. Saves also retain checkpoints automatically.
 For jobs created before checkpoints were introduced, select an entry under **Saved
 inputs from earlier versions** and choose **Import selected saved inputs**. The app
 verifies the original source and recorded correction identities before making a

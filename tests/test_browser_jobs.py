@@ -7,6 +7,7 @@ import shutil
 import sys
 import tempfile
 from http.client import HTTPConnection
+from io import BytesIO
 from pathlib import Path
 from threading import Event, Thread
 from time import monotonic, sleep
@@ -14,7 +15,7 @@ from time import monotonic, sleep
 import pytest
 
 from src.pipeline.engine_contract import ArtifactDescriptor, JobResult, JobStatus, ProgressEvent
-from tools.browser_jobs.jobs import MAX_BYTES, Jobs, exclusive_root
+from tools.browser_jobs.jobs import LOCAL_STAGES, MAX_BYTES, Jobs, exclusive_root
 from tools.browser_jobs.server import create_server
 from tools.review_correction.history import atomic_bytes
 
@@ -105,12 +106,21 @@ def test_queue_progress_result_restart_and_mixup(local_app):
     listed = {job["id"]: job for job in json.loads(request("GET", "/api/jobs")[1])["jobs"]}
     assert listed[first]["filename"] == "楽譜.pdf"
     assert listed[first]["progress"]["stage_id"] == "input_validation"
+    activity = listed[first]["activity"]
+    assert activity["stage_number"] == 2
+    assert "score_detection" in activity["remaining_stages"]
+    assert activity["overall_fraction"] is None
+    assert activity["eta_seconds"] is None
     assert listed[second]["status"] == "queued"
+    assert listed[second]["queue_position"] == 1
+    assert listed[second]["start_eta_seconds"] is None
     assert request("GET", f"/jobs/{first}/pdf")[0] == 404
     release.set()
     wait_until_finished(jobs)
     listed = {job["id"]: job for job in json.loads(request("GET", "/api/jobs")[1])["jobs"]}
     assert listed[first]["warnings"] == ["Check page 1."]
+    assert "activity" not in listed[first]
+    assert "queue_position" not in listed[second]
     for job_id, pdf in ((first, b"%PDF-first"), (second, b"%PDF-second")):
         assert request("GET", f"/jobs/{job_id}/pdf") == (200, pdf)
     restarted = Jobs(jobs.root)
@@ -511,5 +521,72 @@ def test_cross_job_review_session_rejected_without_path_disclosure(short_root: P
             finally:
                 server.shutdown()
                 thread.join()
+    finally:
+        jobs.close()
+
+
+def test_timing_samples_follow_full_successful_local_publication(tmp_path, monkeypatch):
+    clock = 100
+
+    def now_seconds():
+        return clock
+
+    monkeypatch.setattr("tools.browser_jobs.jobs.monotonic", now_seconds)
+
+    at_publication = []
+    progress_views = []
+    fail_publish = False
+
+    def run(pdf, output, pages, *, job_id_factory, on_progress):
+        nonlocal clock
+        job_id = job_id_factory()
+        on_progress(ProgressEvent(job_id, 0, "job_started", "job"))
+        for index, stage in enumerate(LOCAL_STAGES[1:-1], start=1):
+            clock += 10
+            on_progress(ProgressEvent(job_id, index, "stage_started", stage))
+            if stage == "pdf_render":
+                progress_views.append(
+                    next(job["activity"] for job in jobs.list() if job["id"] == job_id)
+                )
+        clock += 10
+        on_progress(ProgressEvent(job_id, len(LOCAL_STAGES), "job_succeeded", "job"))
+        at_publication.append(next(job for job in jobs.list() if job["id"] == job_id))
+        clock += 10
+        if fail_publish:
+            raise OSError("test local publication failure")
+        result = JobResult(
+            job_id=job_id,
+            status=JobStatus.SUCCEEDED,
+            provenance=dict(engine_version="1", pipeline_version="1", source_commit="test"),
+            pages=dict(requested=1, processed=1, skipped=0),
+        )
+        atomic_bytes(output / job_id / "result.json", result.to_json().encode())
+
+    jobs = Jobs(tmp_path, run_job=run)
+    try:
+        for attempt in range(6):
+            fail_publish = attempt == 0
+            job_id = jobs.submit(BytesIO(b"PDF"), 3, "score.pdf", [1 if attempt < 5 else 2])
+            wait_until_finished(jobs)
+            terminal = next(job for job in jobs.list() if job["id"] == job_id)
+            assert terminal["status"] == ("failed" if fail_publish else "succeeded")
+        assert [view["eta_seconds"] for view in progress_views] == [
+            None,
+            None,
+            None,
+            None,
+            70,
+            None,
+        ]
+        assert [view["overall_fraction"] for view in progress_views] == [
+            None,
+            None,
+            None,
+            None,
+            pytest.approx(2 / 9),
+            None,
+        ]
+        assert all(job["status"] == "running" and "pdf" not in job for job in at_publication)
+        assert all(job["activity"]["stage_id"] == "local_publication" for job in at_publication)
     finally:
         jobs.close()

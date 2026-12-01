@@ -83,6 +83,7 @@
       </div>
       <p class="small" data-copy="saveScope">Page changes are also saved when you change pages. PDF generation applies saved changes from every page.</p>
       <div class="small" aria-live="polite"><span id="saveStatus"></span> <span id="dirtyStatus"></span></div>
+      <div id="applicationStatus" class="small" role="status"></div>
     </div>
   </header>
   <div id="workspace">
@@ -116,6 +117,7 @@
         <label><input id="showManualToggle" type="checkbox" checked /><span data-copy="manualState">Your changes</span></label>
         <label><input id="showMovementToggle" type="checkbox" checked /><span data-copy="movement">Movement boundaries</span></label>
         <button id="previewNumbersBtn" class="btn" type="button" aria-pressed="false" data-copy="previewNumbers">Preview numbering</button>
+        <span id="previewActivity" class="small" role="status"></span>
       </div>
       <div id="viewportControls" class="row" style="margin:0;padding:6px 12px;background:#fff">
         <button id="panModeBtn" class="btn" type="button" aria-pressed="false" data-copy="pan">Move page</button>

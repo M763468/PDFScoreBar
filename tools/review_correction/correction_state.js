@@ -164,36 +164,56 @@
   apply.textContent = copy().apply;
   open.textContent = copy().open;
   let timer = null;
+  let refreshInFlight = false;
+  let requestPhase = "";
   function update(state) {
-    if (!state) return;
     const strings = copy();
     apply.textContent = strings.apply;
     open.textContent = strings.open;
+    if (!state) {
+      apply.disabled = true;
+      status.textContent = strings.loading;
+      return;
+    }
     const summary = state.package;
-    const running = (state.states || []).some(entry => entry.application_status === "applying");
+    const running = summary.last_application?.status === "running" ||
+      (state.states || []).some(entry => entry.application_status === "applying");
     const pending = summary.counts.pending > 0;
     const errors = (state.states || []).some(entry => entry.recording_error);
-    apply.disabled = running || pending || errors;
+    apply.disabled = Boolean(requestPhase) || running || pending || errors;
     const last = summary.last_successful_result;
     open.hidden = !last;
     open.href = (window.reviewURL || (url => url))("/api/result"); open.target = "_blank"; open.rel = "noopener";
-    status.textContent = running ? strings.running : pending ? strings.pending
+    let message = running ? strings.running : pending ? strings.pending
       : last && !summary.current_result ? strings.stale
       : last ? strings.current : strings.ready;
     const failed = ["failed", "interrupted"].includes(summary.last_application?.status);
-    if (!running && !pending && failed) status.textContent = strings.previousFailure;
+    if (!running && !pending && failed) message = strings.previousFailure;
     // Listed decisions come first: a stored earlier failure must not hide them.
     const undecided = window.reviewUndecidedCount?.() || 0;
-    if (!running && !pending && undecided) status.textContent = strings.blocked.replace("{count}", undecided);
-    if (running && !timer) timer = setInterval(() => window.reviewCorrectionState.refresh().catch(() => {}), 1000);
+    if (!running && !pending && undecided) message = strings.blocked.replace("{count}", undecided);
+    if (requestPhase && !running) message = strings[requestPhase];
+    if (status.textContent !== message) status.textContent = message;
+    if (running && !timer) timer = setInterval(async () => {
+      if (refreshInFlight) return;
+      refreshInFlight = true;
+      try { await window.reviewCorrectionState.refresh(); }
+      catch { /* The state panel already displays refresh errors. */ }
+      finally { refreshInFlight = false; }
+    }, 1000);
     if (!running && timer) { clearInterval(timer); timer = null; }
   }
   window.addEventListener("correction-state", event => update(event.detail));
   window.reviewApplyResult = {refresh: () => update(window.reviewCorrectionState?.get())};
   apply.onclick = async () => {
-    apply.disabled = true;
+    if (apply.disabled) return;
+    requestPhase = "waitingForSaves";
+    window.reviewApplyResult.refresh();
+    let failure = "";
     try {
       await window.reviewCorrectionState.ready();
+      requestPhase = "requesting";
+      window.reviewApplyResult.refresh();
       const response = await fetch("/api/apply", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
       if (!response.ok) throw new Error(`${copy().requestFailed} (${response.status})`);
       const body = await response.json();
@@ -204,9 +224,12 @@
           {detail: {conflicts: body.conflicts}}));
       }
     } catch (error) {
-      status.textContent = `${copy().failure}: ${error.message}`;
-      apply.disabled = false;
+      failure = `${copy().failure}: ${error.message}`;
+    } finally {
+      requestPhase = "";
+      window.reviewApplyResult.refresh();
+      if (failure) status.textContent = failure;
     }
   };
-  if (window.reviewCorrectionState.get()) update(window.reviewCorrectionState.get());
+  window.reviewApplyResult.refresh();
 })();

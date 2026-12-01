@@ -13,7 +13,19 @@ const copy = {
     listError: "Could not load jobs. Reconnecting…",
     requestError: "Could not submit the job", fileError: "Choose a non-empty PDF within 256 MiB",
     pagesError: "Enter positive page numbers separated by commas", busy: "Wait for a job to finish",
-    page: "Page",
+    page: "Work page",
+    step: "Step", remaining: "Remaining steps", noRemaining: "Final step",
+    unknownSteps: "Remaining steps unavailable", overall: "Estimated overall progress",
+    noOverall: "Overall progress unavailable", elapsed: "Elapsed",
+    stageFinished: "Stage completion received",
+    eta: "Estimated time left", etaUnknown: "Time left unavailable",
+    lastEvent: "Last engine update", noEvent: "Waiting for the first engine update",
+    queuePosition: "Queue position", waiting: "Time in queue",
+    startEta: "Estimated time until start", startUnknown: "Start time unavailable",
+    compile: "The first GPU run may spend additional time compiling kernels.",
+    quiet: "Time since an update alone cannot tell whether work is advancing.",
+    minutes: n => n === 1 ? "1 min" : n + " min",
+    underMinute: "under 1 min",
     warning: "Warning",
     diagnostics: "Diagnostics saved in the results folder:",
     diagnosticsHelp: "See “Investigate a failed job” in the user guide.",
@@ -22,7 +34,8 @@ const copy = {
       job: "Starting job", input_validation: "Checking input", pdf_render: "Rendering PDF",
       score_detection: "Detecting score features", measure_construction: "Building measures",
       measure_number_recognition: "Reading measure counts", correction_application: "Applying corrections",
-      numbering: "Assigning measure numbers", artifact_materialization: "Saving results",
+      numbering: "Assigning measure numbers", artifact_materialization: "Preparing results",
+      local_publication: "Publishing results",
     },
     errors: {
       input_pdf_invalid: "The PDF could not be read.",
@@ -44,7 +57,19 @@ const copy = {
     listError: "ジョブ一覧を取得できません。再接続しています…",
     requestError: "ジョブを送信できませんでした", fileError: "256 MiB以下の空でないPDFを選択してください",
     pagesError: "正のページ番号をカンマで区切って入力してください", busy: "実行中のジョブが終わるまでお待ちください",
-    page: "ページ",
+    page: "工程内ページ",
+    step: "工程", remaining: "残りの工程", noRemaining: "最終工程",
+    unknownSteps: "残りの工程は不明", overall: "全体進捗の目安",
+    noOverall: "全体進捗は算出できません", elapsed: "経過時間",
+    stageFinished: "工程の終了通知を受信",
+    eta: "推定残り時間", etaUnknown: "残り時間は推定できません",
+    lastEvent: "最終エンジン通知から", noEvent: "エンジンの最初の通知を待っています",
+    queuePosition: "待機順", waiting: "待機時間",
+    startEta: "開始までの目安", startUnknown: "開始時間は推定できません",
+    compile: "GPU の初回実行は、カーネルのコンパイルに時間がかかる場合があります。",
+    quiet: "通知の間隔だけでは処理が進んでいるか判断できません。",
+    minutes: n => n + "分",
+    underMinute: "1分未満",
     warning: "警告",
     diagnostics: "診断情報の保存先（結果フォルダー内）：",
     diagnosticsHelp: "確認方法はユーザーガイドの「失敗したジョブを調べる」を参照してください。",
@@ -53,7 +78,8 @@ const copy = {
       job: "開始処理", input_validation: "入力を検証", pdf_render: "PDFを画像化",
       score_detection: "楽譜を認識", measure_construction: "小節を構成",
       measure_number_recognition: "小節数を読み取り", correction_application: "補正を適用",
-      numbering: "小節番号を付与", artifact_materialization: "結果を保存",
+      numbering: "小節番号を付与", artifact_materialization: "結果を準備",
+      local_publication: "結果を公開",
     },
     errors: {
       input_pdf_invalid: "PDFを読み込めませんでした。",
@@ -69,10 +95,81 @@ const byId = id => document.getElementById(id);
 let language = localStorage.getItem("pdfscore-job-language") || (navigator.language.startsWith("ja") ? "ja" : "en");
 let jobs = [];
 let rendered = "";
+const timingNodes = new Map();
 let submissionStatus = "";
 let submissionJobId = "";
 let submissionError = "";
 const words = () => copy[language] || copy.en;
+
+function duration(seconds) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const remainder = seconds % 60;
+  return [hours, minutes, remainder].map(value => String(value).padStart(2, "0")).join(":");
+}
+
+function estimateTime(seconds, text) {
+  return seconds < 60 ? text.underMinute : text.minutes(Math.ceil(seconds / 60));
+}
+
+function updateTiming(text) {
+  for (const job of jobs) {
+    const node = timingNodes.get(job.id);
+    if (!node) continue;
+    const activity = job.activity;
+    const parts = activity
+      ? [
+          text.elapsed + " " + duration(activity.elapsed_seconds),
+          activity.eta_seconds == null ? text.etaUnknown : text.eta + " " + estimateTime(activity.eta_seconds, text),
+          activity.last_event_seconds == null ? text.noEvent : text.lastEvent + " " + duration(activity.last_event_seconds),
+        ]
+      : [
+          text.waiting + " " + duration(job.waiting_seconds),
+          job.start_eta_seconds == null ? text.startUnknown : text.startEta + " " + estimateTime(job.start_eta_seconds, text),
+        ];
+    if (activity?.last_event_seconds >= 60) parts.push(text.quiet);
+    const value = parts.join(" · ");
+    if (node.textContent !== value) node.textContent = value;
+  }
+}
+
+function showActivity(row, job, text) {
+  const activity = job.activity;
+  if (activity) {
+    const remaining = document.createElement("p");
+    remaining.className = "job-detail";
+    const stages = activity.remaining_stages;
+    remaining.textContent = stages == null ? text.unknownSteps : stages.length
+      ? text.remaining + " · " + stages.map(stage => text.stages[stage]).join(" → ")
+      : text.noRemaining;
+    const overall = document.createElement("p");
+    overall.className = "job-detail";
+    if (activity.overall_fraction == null) {
+      overall.textContent = text.noOverall;
+    } else {
+      const percent = Math.floor(activity.overall_fraction * 100);
+      overall.textContent = text.overall + " " + percent + "%";
+      const bar = document.createElement("progress");
+      bar.setAttribute("aria-label", text.overall);
+      bar.max = 100;
+      bar.value = percent;
+      overall.append(bar);
+    }
+    row.append(remaining, overall);
+    if (activity.stage_id === "score_detection" && activity.overall_fraction == null) {
+      const compile = document.createElement("p");
+      compile.className = "job-detail";
+      compile.textContent = text.compile;
+      row.append(compile);
+    }
+  }
+  if (activity || job.queue_position) {
+    const timing = document.createElement("p");
+    timing.className = "job-detail job-timing";
+    row.append(timing);
+    timingNodes.set(job.id, timing);
+  }
+}
 
 function render() {
   const text = words();
@@ -82,9 +179,15 @@ function render() {
   byId("submission-status").textContent = submissionJobId
     ? text.submitted + " · " + submissionJobId : text[submissionStatus] || "";
   byId("submission-error").textContent = text[submissionError] || "";
-  const snapshot = JSON.stringify([language, jobs]);
-  if (snapshot === rendered) return;
+  // Elapsed times and countdowns change on every poll. Keep controls and focus intact.
+  const snapshot = JSON.stringify([language, jobs], (key, value) =>
+    key.endsWith("_seconds") ? undefined : value);
+  if (snapshot === rendered) {
+    updateTiming(text);
+    return;
+  }
   rendered = snapshot;
+  timingNodes.clear();
 
   const rows = jobs.map(job => {
     const row = document.createElement("li");
@@ -94,17 +197,24 @@ function render() {
     identity.textContent = job.id;
     const status = document.createElement("p");
     status.textContent = text[job.status] || job.status;
+    if (job.queue_position) status.textContent += " · " + text.queuePosition + " " + job.queue_position;
+    if (job.activity) {
+      const {stage_id, stage_number, stage_count} = job.activity;
+      const step = stage_number == null ? "" : text.step + " " + stage_number + "/" + stage_count + " ";
+      status.textContent += " · " + step + text.stages[stage_id];
+    }
     if (job.progress) {
-      const {stage_id, page_number, completed_units, total_units} = job.progress;
-      status.textContent += " · " + (text.stages[stage_id] || stage_id);
+      const {kind, stage_id, page_number, completed_units, total_units, unit} = job.progress;
+      if (kind === "stage_completed" && stage_id !== "artifact_materialization") status.textContent += " · " + text.stageFinished;
       if (page_number) status.textContent += " · " + text.page + " " + page_number;
-      if (total_units) status.textContent += " · " + completed_units + " / " + total_units;
+      if (unit === "page" && total_units) status.textContent += " · " + completed_units + " / " + total_units;
     }
     if (job.error) {
       const {code} = job.error;
       status.textContent += " · " + (text.errors[code] || code);
     }
     row.append(name, identity, status);
+    showActivity(row, job, text);
     if (job.status === "failed") {
       const diagnostics = document.createElement("p");
       const saved = (job.diagnostics || []).map(item => job.id + "/" + item);
@@ -137,6 +247,7 @@ function render() {
     return row;
   });
   byId("jobs").replaceChildren(...rows);
+  updateTiming(text);
   byId("no-jobs").hidden = jobs.length !== 0;
 }
 

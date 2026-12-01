@@ -9,6 +9,8 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
+from itertools import pairwise
+from statistics import median
 from typing import Any, Iterator
 
 from src.pipeline.engine_contract import (
@@ -411,4 +413,123 @@ class TelemetryRecorder:
             "job_id": self.job_id,
             "stage_spans": [dict(span) for span in self._stage_spans],
             "resources": self.job_resources(),
+        }
+
+
+# The default executor's PDF route. Both artifact spans belong to one step.
+# Config-first callers with optional stages should supply their own plan.
+PDF_JOB_STAGES = (
+    "job",
+    "input_validation",
+    "pdf_render",
+    "score_detection",
+    "measure_construction",
+    "measure_number_recognition",
+    "numbering",
+    "artifact_materialization",
+)
+
+
+class ProgressEstimate:
+    """Project ordered telemetry onto a caller's plan and comparable measured runs.
+
+    Times are monotonic seconds from the caller's clock. Boundaries use observed
+    starts, so gaps between engine spans are included in the preceding step.
+    Terminal disposition and any post-engine work belong to the caller.
+    """
+
+    def __init__(
+        self,
+        stages: tuple[str, ...],
+        started: float,
+        samples: tuple[tuple[float, ...], ...] = (),
+    ) -> None:
+        self.stages = stages
+        self.starts = [started]
+        self.last_event: float | None = None
+        self.event: ProgressEvent | None = None
+        self.stage = stages[0]
+        self.position: int | None = 0
+        # Reject materially inconsistent references instead of averaging cold and warm timings.
+        by_stage = tuple(zip(*samples, strict=True)) if len(samples) >= 2 else ()
+        self.weights = (
+            tuple(median(times) for times in by_stage)
+            if by_stage and all(self._within_envelope(max(times), min(times)) for times in by_stage)
+            else None
+        )
+
+    def enter(self, stage: str, at: float) -> None:
+        if stage == self.stage:
+            return
+        self.stage = stage
+        if self.position is None:
+            return
+        next_position = self.position + 1
+        if next_position == len(self.stages) or stage != self.stages[next_position]:
+            self.position = None
+            return
+        self.position = next_position
+        self.starts.append(at)
+
+    def observe(self, event: ProgressEvent, at: float) -> None:
+        if self.event is not None and (
+            self.event.terminal or event.sequence <= self.event.sequence
+        ):
+            return
+        self.event = event
+        self.last_event = at
+        if event.kind is ProgressKind.STAGE_STARTED:
+            self.enter(event.stage_id, at)
+        elif not event.terminal and event.stage_id != self.stage:
+            # A dropped start notification leaves the actual current stage visible.
+            self.stage = event.stage_id
+            self.position = None
+
+    def measured(self, finished: float) -> tuple[float, ...] | None:
+        if self.position != len(self.stages) - 1:
+            return None
+        return self._durations(finished)
+
+    def _durations(self, at: float) -> tuple[float, ...]:
+        return tuple(end - start for start, end in pairwise([*self.starts, at]))
+
+    @staticmethod
+    def _within_envelope(actual: float, expected: float) -> bool:
+        return actual <= max(expected * 2, expected + 5)
+
+    def snapshot(self, at: float) -> dict:
+        position = self.position
+        fraction = eta = None
+        stopped = self.event is not None and self.event.kind in {
+            ProgressKind.JOB_FAILED,
+            ProgressKind.JOB_CANCELLED,
+        }
+        if (
+            not stopped
+            and position is not None
+            and self.weights
+            and (total := sum(self.weights)) > 0
+        ):
+            observed = self._durations(at)
+            # Suppress a forecast once the observed run leaves its timing envelope.
+            # A zero/very short reference duration gets five seconds of slack.
+            if all(
+                self._within_envelope(actual, expected)
+                for actual, expected in zip(observed, self.weights)
+            ):
+                fraction = min(0.99, sum(self.weights[:position]) / total)
+                current_remaining = self.weights[position] - observed[-1]
+                if current_remaining > 0:
+                    eta = math.ceil(current_remaining + sum(self.weights[position + 1 :]))
+        return {
+            "stage_id": self.stage,
+            "stage_number": position + 1 if position is not None else None,
+            "stage_count": len(self.stages) if position is not None else None,
+            "remaining_stages": list(self.stages[position + 1 :]) if position is not None else None,
+            "elapsed_seconds": int(at - self.starts[0]),
+            "last_event_seconds": (
+                int(at - self.last_event) if self.last_event is not None else None
+            ),
+            "overall_fraction": fraction,
+            "eta_seconds": eta,
         }

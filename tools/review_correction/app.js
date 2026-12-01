@@ -83,7 +83,7 @@ let panMode = false;
 let provisionalNumbering = new Map();
 let provisionalNumberingVisible = false;
 let provisionalNumberingRevision = 0;
-let numberingPreviewRequestId = 0;
+let numberingPreviewActivity = "";
 let movementAfterSource = null;
 let movementAfterPageJump = null;
 
@@ -2200,6 +2200,7 @@ movementSystemInput.oninput = () => {
 });
 
 window.addEventListener("review-language-changed", () => {
+  renderNumberingPreviewActivity();
   OPS = window.ReviewStrings.operations;
   renderSessionInfo();
   updateOps(true);
@@ -2256,22 +2257,30 @@ window.addEventListener("review-corrections-recorded", (event) => {
   layoutRefresh = refreshLayout();
 });
 
+function renderNumberingPreviewActivity() {
+  const status = document.getElementById("previewActivity");
+  status.textContent = numberingPreviewActivity ? reviewerCopy(numberingPreviewActivity) : "";
+  previewNumbersBtn.disabled = Boolean(numberingPreviewActivity);
+}
+
 previewNumbersBtn.onclick = async () => {
+  if (numberingPreviewActivity) return;
   if (provisionalNumberingVisible) {
     invalidateProvisionalNumbering();
     draw();
     return;
   }
-  const requestId = ++numberingPreviewRequestId;
   const revision = provisionalNumberingRevision;
-  const isCurrentRequest = () =>
-    requestId === numberingPreviewRequestId && revision === provisionalNumberingRevision;
+  const isCurrentRequest = () => revision === provisionalNumberingRevision;
+  numberingPreviewActivity = "ui.previewSaving";
+  renderNumberingPreviewActivity();
   try {
     await waitForMovementSaves();
     if (!isCurrentRequest()) return;
     await saveDirtyTypes();
     if (!isCurrentRequest()) return;
-    saveStatus.textContent = reviewerCopy("ui.previewLoading");
+    numberingPreviewActivity = "ui.previewLoading";
+    renderNumberingPreviewActivity();
     const response = await fetch("/api/preview_numbering", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -2302,6 +2311,9 @@ previewNumbersBtn.onclick = async () => {
   } catch (error) {
     if (!isCurrentRequest()) return;
     saveStatus.textContent = reviewerCopy("ui.previewFailed", { error: error.message });
+  } finally {
+    numberingPreviewActivity = "";
+    renderNumberingPreviewActivity();
   }
 };
 

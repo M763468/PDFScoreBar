@@ -310,3 +310,31 @@ because candidate generation, routing, numerical behavior, and output semantics 
 If later work moves telemetry inside numerically sensitive GPU kernels, changes process/model
 lifetime or scheduling, or changes outputs, validation must be reclassified under
 `docs/dev/VALIDATION_POLICY.md`.
+
+## 10. Local browser progress projection (#561)
+
+`ProgressEstimate` consumes the v1 events and an ordered plan supplied by the caller. The launcher
+uses the default PDF route, groups the two artifact materialization spans into one step, and adds
+local publication after successful engine termination. An unexpected stage leaves the observed
+stage visible and makes the remaining plan and estimates unavailable. Queue admission, timing
+history, and readiness belong to the launcher. The saved `result.json` determines the terminal state.
+
+Monotonic timing runs from worker entry to verification of the published result, partitioned at
+observed stage starts. The launcher retains the two latest complete successful timings after the
+first success for the same PDF bytes and page selection, for up to 16 inputs in one process.
+The first success may include one-time GPU compilation. Reloading the browser reads the current
+launcher snapshot. Restarting the launcher clears the active timing and references.
+
+Stage weights are the median measured times. Overall progress is the sum of completed weights
+divided by their total, capped at 99% before publication. Page counts are reported separately
+using the current telemetry event. The ETA adds the current stage's remaining predicted time and
+the median times of all later stages. It becomes unavailable once the current stage consumes its
+own predicted time. Both estimates are withheld when reference timings disagree or the current
+run exceeds the timing envelope. The envelope allows the larger of twice the reference and the
+reference plus five seconds. The queue head uses the running job's ETA as its estimated time to
+start when available. Time since the last engine event measures event receipt only.
+
+`GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining stages
+and timing fields. Queued jobs have a one-based waiting position and waiting time, plus a start
+estimate when available. Unavailable numeric estimates are null. The correction UI uses the
+request and saved application state from its existing review service.

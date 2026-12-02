@@ -7,11 +7,22 @@
   "portable_source_commit": "b14251544cea11dcb092fccdd1428ad0b3e4f62b",
   "basis": "pinned win_amd64 wheels of tools/windows_portable/requirements-cu126.txt, python-build-standalone cpython-3.12.12+20251209, and real Windows portable build manifest/metadata (win553, b1425154); license review per distribution version, not per file digest",
   "final_windows_build": {
-   "portable_source_commit": "33836ac5eaf3af70eecfc5c56710148d8822bf89",
-   "build_manifest_sha256": "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90",
-   "tree_digest": "46f5cfd70b88e160c5da3f2456f25fffebbf39b24f26461ba1d464deea7c8677",
-   "windows_acceptance": "https://github.com/M763468/PDFScoreBar/issues/553#issuecomment-7130471211"
-  }
+   "portable_source_commit": "99508fdeb59a1cc4611da49707d9f7b5e769e5c9",
+   "build_manifest_sha256": "249773686d78cc67123c4e53bf29092f6fdc00a7dd5b294aeb44ac9247d78b3d",
+   "tree_digest": "698ba0512d7778292b79ddc935a80b83ba39fb17a482f396c3df63a7fb30ab55",
+   "windows_acceptance": "https://github.com/M763468/PDFScoreBar/issues/566#issuecomment-7346156570",
+   "owner_approval": "https://github.com/M763468/PDFScoreBar/issues/508#issuecomment-7349017839"
+  },
+  "previous_windows_builds": [
+   {
+    "issue": 553,
+    "portable_source_commit": "33836ac5eaf3af70eecfc5c56710148d8822bf89",
+    "build_manifest_sha256": "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90",
+    "tree_digest": "46f5cfd70b88e160c5da3f2456f25fffebbf39b24f26461ba1d464deea7c8677",
+    "windows_acceptance": "https://github.com/M763468/PDFScoreBar/issues/553#issuecomment-7130471211",
+    "disposition": "historical_retained"
+   }
+  ]
  },
  "recipient_acquired": [
   {
@@ -25,9 +36,18 @@
  "components": {
   "pdfscorebar-first-party": {
    "title": "PDFScoreBar application, launcher and first-party SR weights",
-   "license": "AGPL-3.0-or-later (granted by the owner on 2026-11-24 for the build with manifest 1173dfb44654…, #505)",
+   "license": "AGPL-3.0-or-later (granted by the owner on 2026-12-02 for the build with manifest 249773686d78…, #505, #508)",
    "disposition": "cleared_with_notice",
-   "grant_manifest_sha256": "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90",
+   "grant_manifest_sha256": "249773686d78cc67123c4e53bf29092f6fdc00a7dd5b294aeb44ac9247d78b3d",
+   "previous_grants": [
+    {
+     "date": "2026-11-24",
+     "issue": 553,
+     "portable_source_commit": "33836ac5eaf3af70eecfc5c56710148d8822bf89",
+     "grant_manifest_sha256": "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90",
+     "note": "preserved historical #553 grant; not active for new builds"
+    }
+   ],
    "obligations": [
     "LICENSE (GNU AGPL-3.0) and FIRST_PARTY_NOTICE.md in the bundle",
     "Corresponding Source = app/ + launcher + builder (supplemental pdfscorebar-builder-<commit>.tar.gz)"
@@ -39,9 +59,9 @@
    ],
    "supplemental": [
     {
-     "name": "PDFScoreBar builder source at 33836ac5eaf3af70eecfc5c56710148d8822bf89",
-     "file": "source/pdfscorebar-builder-33836ac5eaf3af70eecfc5c56710148d8822bf89.tar.gz",
-     "sha256": "91d064dc672a4f602a3bd0868d2c073147ad3c2e604b33c38acd0455e49d9637",
+     "name": "PDFScoreBar builder source at 99508fdeb59a1cc4611da49707d9f7b5e769e5c9",
+     "file": "source/pdfscorebar-builder-99508fdeb59a1cc4611da49707d9f7b5e769e5c9.tar.gz",
+     "sha256": "640f3f8adebdf1bb810295901877cf58a66ec0a723e22731048ced464d6ecd60",
      "status": "collected"
     },
     {
@@ -53,14 +73,14 @@
     {
      "name": "First-party license notice for this build",
      "file": "first-party/FIRST_PARTY_NOTICE.md",
-     "sha256": "f1b5acd4b40ee31cc5d7b9d9c084ccc228cc35d6ca28b24982b084b424ce7b65",
+     "sha256": "74e43c36dafde8667f6942f3dbd04155f7a744722e22f148b5a1a3bdad1bccfe",
      "status": "collected"
     }
    ]
   },
   "mmr-weights": {
    "title": "MMR classifier (models/mmr/mmr_classifier_best.pth, sha256 f163fa2a…)",
-   "license": "first-party fine-tuned checkpoint (torchvision ResNet18 IMAGENET1K_V1 initialization); covered by the first-party AGPL-3.0-or-later grant of 2026-11-24",
+   "license": "first-party fine-tuned checkpoint (torchvision ResNet18 IMAGENET1K_V1 initialization); covered by the first-party AGPL-3.0-or-later grant of 2026-12-02 (#505, #508)",
    "disposition": "cleared_with_notice",
    "obligations": [
     "Record first-party training and torchvision ResNet18 IMAGENET1K_V1 initialization provenance",
@@ -70,7 +90,7 @@
   },
   "barline-cnn-weights": {
    "title": "Barline CNN issue296-d27-v1 (sha256 f41a9b57…)",
-   "license": "first-party fine-tuned checkpoint (torchvision EfficientNet-B0 IMAGENET1K_V1, originally trained in timm); covered by the first-party AGPL-3.0-or-later grant of 2026-11-24",
+   "license": "first-party fine-tuned checkpoint (torchvision EfficientNet-B0 IMAGENET1K_V1, originally trained in timm); covered by the first-party AGPL-3.0-or-later grant of 2026-12-02 (#505, #508)",
    "disposition": "cleared_with_notice",
    "obligations": [
     "Retain torchvision BSD-3-Clause / timm Apache-2.0 provenance and upstream ImageNet-use caution in NOTICE",
@@ -284,8 +304,8 @@
      "name": "Recipient terms (owner approved)",
      "file": "terms/RECIPIENT_TERMS.md",
      "status": "collected",
-     "note": "approved by the owner on 2026-11-24",
-     "sha256": "13cf6f8d42ac2cb805f77d670daee406a5b681d610c4f73560b94706618a3113"
+     "note": "approved by the owner on 2026-12-02",
+     "sha256": "204b402fd792689521b82d3fe8d81242c1d4c30509c862e050c067650cd04625"
     }
    ]
   },
@@ -341,8 +361,8 @@
      "name": "Recipient terms (owner approved)",
      "file": "terms/RECIPIENT_TERMS.md",
      "status": "collected",
-     "note": "approved by the owner on 2026-11-24",
-     "sha256": "13cf6f8d42ac2cb805f77d670daee406a5b681d610c4f73560b94706618a3113"
+     "note": "approved by the owner on 2026-12-02",
+     "sha256": "204b402fd792689521b82d3fe8d81242c1d4c30509c862e050c067650cd04625"
     },
     {
      "name": "Intel Developer Tools EULA (Aug 2024)",

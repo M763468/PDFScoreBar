@@ -1,7 +1,7 @@
-# 配布候補ごとの権利・通知・対応ソースの判定（#553）
+# 配布候補ごとの権利・通知・対応ソースの判定（#553 / #508）
 
-[#553](https://github.com/M763468/PDFScoreBar/issues/553) の記録。原文は日本語（正本）。英語版は未作成。
-判定日 **2026-11-23**、Windows受入・試用ビルド限定の許諾を反映 **2026-11-25**。
+[#553](https://github.com/M763468/PDFScoreBar/issues/553) および [#508](https://github.com/M763468/PDFScoreBar/issues/508) の記録。原文は日本語（正本）。英語版は未作成。
+#553 初回試用候補の判定日 **2026-11-23**（許諾反映 **2026-11-25**）、#508 改訂試用候補（`win566` / `trial566`）の更新・許諾反映 **2026-12-02**。
 
 > **法的助言ではない。** ライセンス本文・上流の表示・実物（wheel、checkpoint、データ）から確認した事実と、
 > それに基づく分類を記録する。「法的判断が必要」とした論点は推測で埋めず、§5 に必要資料とともに示す。
@@ -15,7 +15,8 @@ AGPL-3.0-or-later を採用済み。2026-11-24に試用ビルド限定で許諾�
 
 | 配布候補 | 固定値 | 当方が渡すもの |
 | --- | --- | --- |
-| **Windows 限定試用**（#508、同一組織の 1〜2 人） | portable source `33836ac5eaf3af70eecfc5c56710148d8822bf89`、build manifest SHA-256 `1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90`（PR #555。旧 `b1425154` から `app/` は不変） | フォルダ一式：`app/`（main 最小配布 135 件 + provenance）、`launcher/`、CPython と第三者 wheel（ネイティブ DLL を含む。**triton-windows と §3 の除外ファイルを除く**）、barline CNN 重み、DejaVu フォント |
+| **Windows 限定試用（現行・#508 採用候補 `win566` / `trial566`）** | portable source `99508fdeb59a1cc4611da49707d9f7b5e769e5c9`、build manifest SHA-256 `249773686d78cc67123c4e53bf29092f6fdc00a7dd5b294aeb44ac9247d78b3d`、tree `698ba0512d7778292b79ddc935a80b83ba39fb17a482f396c3df63a7fb30ab55` | フォルダ一式：`app/`（main 最小配布 138 件 + provenance）、`launcher/`、CPython と第三者 wheel（ネイティブ DLL を含む。**triton-windows と §3 の除外ファイルを除く**）、barline CNN 重み、DejaVu フォント（計 25,493 ファイル + manifest） |
+| **履歴（旧 #553 凍結候補 `trial553`）** | portable source `33836ac5eaf3af70eecfc5c56710148d8822bf89`、build manifest SHA-256 `1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90` | 2026-11-24 時点の凍結候補（135 件 + provenance、計 25,490 ファイル + manifest）。既存の凍結実体・許諾記録は保全し改変しない |
 | 同上・**受領者が初回セットアップで直接取得** | `PDFScoreBar.cmd setup` | `triton-windows==3.8.0.post29`（PyPI から受領者のフォルダ内へ。NVIDIA `ptxas.exe`・`cuda.h`・`cuda.lib` と TinyCC を含む） |
 | **main 最小配布**（#550 rc1） | source `a757211a9e02e5b3c9626db6a188227dbcd1738b`、candidate `9bb4f416…` | **ソースのみ**（manifest 選定 135 件。MMR 重みと first-party SR 重みを含む）。第三者部品・HOMR・NVIDIA は受領者の `docker build` が上流から取得。barline CNN は GitHub release asset から取得 |
 
@@ -25,10 +26,10 @@ Docker image の配布は選定されていない（§4.3）。
 
 | 配布候補 | 判定 | 理由（詳細は §3・§4） |
 | --- | --- | --- |
-| **Windows 限定試用** | **GO-ready**（試用GOの正式判断・受領者同意・受渡しは#508で管理）。固定manifestの最終照合はerror 0 / blocked 0 / `handoff_ready=true`、Windows実機受入Passed | NVIDIA 非列挙ファイルは非同梱に変更。MMR・barline CNN は現行 checkpoint を維持し、出典・条件をNOTICEに記録（§2）。学習用楽譜画像・PDF・学習用切り抜きは配布しない。両モデルに固有の明示的な配布禁止条項は今回特定されておらず、独立したブロッカーとはしない。2026-11-24に本試用ビルドに限定してfirst-party AGPL-3.0-or-laterを許諾済み（#505） |
+| **Windows 限定試用（`win566` / `trial566`）** | **受渡し準備完了（オーナー承認済み・#508 同意取得/受渡し待ち）**。manifest `24977368…` に対する照合は error 0 / blocked 0 / `handoff_ready=true`、#566/#508 Windows 実機受入 Passed | NVIDIA 非列挙ファイルは非同梱を維持。MMR・barline CNN は現行 checkpoint を維持し、出典・条件を NOTICE に記録（§2）。2026-12-02 に本試用ビルド（`24977368…`）へ限定して first-party AGPL-3.0-or-later 許諾・受領者条件を適用済み（#508 comment 7349017839）。旧 #553（`1173dfb4…`）の許諾・凍結実体は撤回せず保全する |
 | **main 最小配布** | **正式適用済み**（2026-11-28、PR #559 / `main@237fb66d`。#505 §7.3） | 第三者バイナリは配布しない。MMR重み・barline CNN release assetの出典と学習条件を記録し、現行モデルを維持する。必要な第三者通知と対応ソースの準備は§4。モデル固有の禁止条項が新たに確認された場合のみ追加対応する |
 
-Windows試用ビルドは技術・complianceゲートを通過し、**オーナーの#508試用GO判断と受領者の条件同意・受渡しだけが残る**。`main`最小配布への正式ライセンス適用は2026-11-28にPR #559で完了し、既存barline CNN Releaseにも許諾情報と`LICENSE` / `MODEL_LICENSE_NOTICE.txt`を添付した（#505 §7.3）。新規tag/Releaseは作成していない。Windows試用ビルドの許諾は試用ビルド限定のまま変更しておらず、`main`の正式許諾と混同しない。
+Windows試用ビルド（`win566` / `trial566`）は技術・compliance ゲートを通過し、**受領者への同意取得と受渡しだけが残る**。`main` 最小配布への正式ライセンス適用は 2026-11-28 に PR #559 で完了し、既存 barline CNN Release にも許諾情報と `LICENSE` / `MODEL_LICENSE_NOTICE.txt` を添付した（#505 §7.3）。新規 tag/Release は作成していない。Windows 試用ビルドの許諾は対象試用ビルド限定のまま変更しておらず、`main` の正式許諾と混同しない。
 
 ## 2. モデル重みの lineage と判断
 
@@ -113,12 +114,12 @@ Linux image の #504 台帳は流用していない。新候補 SHA（`33836ac5�
 
 Attachment A に名前がないことは「再配布禁止」を意味しない。ただし当方が再配布してよい根拠を EULA から示せないため、**問い合わせではなく配布方式で**解消した。
 
-最終照合結果（`win553f_build_manifest.json`、25,490ファイル、source `33836ac5`、manifest `1173dfb4…`）：**error 0 / blocked 0 / `handoff_ready=true`**（オーナーによる当該ビルド限定許諾を適用後）。このgrantは正確なmanifest SHA-256に結び付け、別ビルドへ自動転用しない。旧 `win553`（`b1425154`）の許諾前照合はerror 0 / blocked 1であり、履歴である。
-履歴：旧判定（モデル再分類前・模擬 manifest 24,564 ファイル）は error 0 / blocked 3、旧構成（`93e2c2b2` 相当）は「同梱してはならない物を含む」として 6 件ブロック。
+最新照合結果（`win566_build_manifest.json`、25,493 ファイル + manifest、source `99508fde`、manifest `24977368…`）：**error 0 / blocked 0 / `handoff_ready=true`**（2026-12-02 オーナーによる当該ビルド限定許諾を適用後）。この grant は正確な manifest SHA-256 に結び付け、別ビルドへ自動転用しない。
+履歴：旧 #553 最終候補 `win553f`（25,490 ファイル + manifest、source `33836ac5`、manifest `1173dfb4…`）も 2026-11-24 時点で error 0 / blocked 0 / `handoff_ready=true`（別ビルド限定許諾として履歴保全）、さらに旧 `win553`（`b1425154`）の許諾前照合は error 0 / blocked 1、旧判定（モデル再分類前・模擬 manifest 24,564 ファイル）は error 0 / blocked 3、旧構成（`93e2c2b2` 相当）は 6 件ブロックであった。
 
 | 構成物 | 条件 | 判定 | 根拠・残作業 |
 | --- | --- | --- | --- |
-| PDFScoreBar（`app/`、`launcher/`、SR 重み、`pdfscorebar_addons.pth`） | AGPL-3.0-or-later（2026-11-24、manifest `1173dfb4…`の試用ビルド限定） | **cleared_with_notice** | #505でオーナーが許諾済み。`LICENSE`・`FIRST_PARTY_NOTICE.md`・対応ソースを隣接bundleに同梱。mainへの正式適用は2026-11-28に完了（PR #559、#505 §7.3）。試用ビルドの許諾は変更しない |
+| PDFScoreBar（`app/`、`launcher/`、SR 重み、`pdfscorebar_addons.pth`） | AGPL-3.0-or-later（2026-12-02、manifest `24977368…` の試用ビルド限定；旧 `1173dfb4…` 許諾も履歴保全） | **cleared_with_notice** | #505/#508 でオーナーが許諾済み。`LICENSE`・`FIRST_PARTY_NOTICE.md`・対応ソース（`pdfscorebar-builder-99508fde….tar.gz`）を隣接 bundle に同梱。main への正式適用は 2026-11-28 に完了（PR #559、#505 §7.3）。試用ビルドの許諾は変更しない |
 | MMR / barline CNN 重み | §2 | **cleared_with_notice**（モデル固有の再配布禁止は未特定） | First-party重みとしての出典・ImageNet初期化・DeepScoresV2帰属・学習用楽譜非同梱を通知。対象試用ビルド限定のfirst-party許諾は#505で適用済み |
 | CPython 3.12.12（`python-build-standalone` `20251209`；OpenSSL、SQLite、libffi、Tcl/Tk、`vcruntime140*.dll`） | PSF-2.0 ほか。`python/LICENSE.txt` に同梱物と Microsoft Distributable Code の条件 | cleared_with_notice | 同梱の `LICENSE.txt` を保持 |
 | Microsoft VC++ ランタイム（`msvcp140*`、`vcomp140`、`vcruntime140*`） | Visual Studio Distributable Code | cleared_with_notice | 未改変、Windows 上でのみ使用 |
@@ -218,17 +219,17 @@ HOMR の短い引用断片（`docker/patch_homr_onnx_provider.py`）だけ。HOM
 | 実 triton-windows 3.8.0.post29 wheel（PyPI、`937ba2ee…`）の取得・展開 | 必要 5 ファイルが存在（Linux 上で win_amd64 wheel を `--target` 展開） |
 | setup の動作（portable 側 PR のテスト） | download/install/記録、再実行で再取得しない、wheel-dir、失敗・中断からの復旧、改ざん・版ずれ、移設 |
 | #505 パッケージの隔離適用（§4.2） | reuse lint・surface・materialize・pytest 99 Passed（2026-11-23） |
-| Windows実機受入（`33836ac5…`）と最終クリーンフォルダ照合 | **Passed**。5項目すべて合格（#553 comment 7130471211）。25,490ファイルのSHA-256一致・余剰0・欠落0・`verify --full`問題0（#553） |
-| 最終manifest `1173dfb4…` のコンプライアンス照合・許諾・bundle | **Passed（2026-11-24の証拠）**。18 components、error 0 / blocked 0、`handoff_ready=true`、bundle 406ファイルの`SHA256SUMS`一致（PR #554 `de52307f`、#553 comment 7134015081）。本PRで追加する試用ガイドを収録したbundleの**再生成とSHA256SUMS照合は未実施** |
+| **#508 改訂試用候補（`win566` / `trial566`、`99508fde`）の Windows 実機受入とクリーン候補照合** | **Passed**（2026-12-02）。#566 Gate A/B/C Passed・D 観測、#508 GUI 受入 Passed（`#566` comment 7346156570 / `#508` comment 7346157147）。未セットアップ `trial566/PDFScoreBar` の 25,493 ファイル全件サイズ/SHA-256 一致・余剰 0・欠落 0・契約問題 0 |
+| **同 `trial566`（manifest `24977368…`）のコンプライアンス照合・許諾適用・bundle** | **Passed（2026-12-02 承認反映）**。`portable_compliance.py check`（`--allow-blocked` なし）18 components / 0 errors / 0 blocked / `handoff_ready=true`。隣接 bundle 407 ファイル（`SHA256SUMS` 込み 408 ファイル）・全 `SHA256SUMS` 一致・`COMPLIANCE_REPORT.json` (`8390984f…`)・`SOURCE.md`・`TRIAL_GUIDE.md` 一致確認 |
+| **履歴（#553）**：旧候補 `33836ac5…` の Windows 実機受入・クリーンフォルダ照合・`1173dfb4…` bundle | **Passed（2026-11-24/25 の履歴）**。25,490 ファイル一致、18 components / 0 errors / 0 blocked / `handoff_ready=true`、bundle 406 ファイル一致（#553 comment 7130471211 / 7134015081） |
 
-非公開の証拠（git 管理外）：`logs/issue553/`（`windows-inventory/`、`upstream-terms/`、`model-lineage/`、`compliance-private/supplemental/`（補う本文、対応ソース、`terms/RECIPIENT_TERMS.md` の下書き、`SHA256SUMS`）、
-`compliance-rehearsal/`、`portable-setup/`、`license-package-a757211a/`、`validation/`）。
+非公開の証拠（git 管理外）：`logs/issue508/trial566/`（`supplemental/`、`validation/`）および旧 #553 履歴 `logs/issue553/`（`windows-inventory/`、`upstream-terms/`、`model-lineage/`、`compliance-private/supplemental/`、`compliance-rehearsal/`、`portable-setup/`、`license-package-a757211a/`、`validation/`）。
 
 試用者向けの暫定手順は [Windows版限定試用ガイド](../windows_portable/TRIAL_GUIDE.md) に記す（日本語正本）。配布時には`portable_compliance.py bundle`が隣接bundleに`TRIAL_GUIDE.md`として収録する。既存のWindows portable本体とmanifestは変更しない。
 
-## 9. オーナー判断と今後の作業（2026-11-25）
+## 9. オーナー判断と今後の作業（2026-12-02 更新）
 
-1. **試用ビルドの権利条件は適用済み**：#505のオーナー承認（2026-11-24）により案Aを適用。受領者名・期限を記載しない受領者条件も承認済み。対象は固定manifest `1173dfb4…` のWindows試用ビルドだけ。
-2. **試用GO判断は#508で別途行う**：同意取得後にクリーンなフォルダ、compliance bundle、manifest SHAファイルを受け渡し、利用中のフィードバックは#508から個別Issueへ振り分ける。
-3. **本PRのガイド・判定ツール修正**：日本語試用ガイドをbundleに追加し、first-party許諾を正確なmanifest SHAに限定する。新bundleの生成とfocusedテストはマージ前に検証する。
-4. **mainへの昇格**：#550で別途進め、昇格と同時にリポジトリ全体のfirst-party LICENSEを適用する。試用ビルド限定のgrantをmain全体への公開許諾とみなさない。
+1. **新試用ビルド（`win566` / `trial566`）の権利条件・配布準備完了**：2026-12-02 のオーナー承認（`#508` comment 7349017839）により案 A を適用。受領者名・期限を記載しない受領者条件も継続適用済み。対象は固定 manifest `24977368…` の Windows 試用ビルドのみ（旧 `#553` manifest `1173dfb4…` の許諾・凍結実体は別記録として保全し、未承認ビルドは fail-closed を維持）。
+2. **受領者への受渡しはオーナーが実施**：`trial566` 配下の 3 点（`PDFScoreBar`、`PDFScoreBar-compliance`、`PDFScoreBar.build_manifest.sha256`）を準備・検証済み。同意取得と受渡しはオーナーが行う。
+3. **本 PR の範囲**：新 manifest `24977368…` 向けの許諾メタデータ・対応ソース/通知ハッシュ更新・文書・回帰テストの反映（マージはオーナー判断）。
+4. **mainへの昇格**：#550 で別途進め、2026-11-28 に PR #559 で `main` 最小配布への formal AGPL 適用を完了済み（`#505` §7.3）。試用ビルド限定の grant と main の正式許諾は区別して管理する。

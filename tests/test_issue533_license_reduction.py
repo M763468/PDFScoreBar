@@ -336,14 +336,32 @@ def test_repository_policy_is_valid_and_reviews_every_pinned_distribution():
     assert components["mmr-weights"]["disposition"] == "cleared_with_notice"
     assert "ImageNet-use caution" in components["barline-cnn-weights"]["obligations"][0]
     assert "NOT included" in components["mmr-weights"]["review_note"]
-    # The owner granted AGPL-3.0-or-later for the trial build (#505); the grant texts are pinned.
+    # The owner granted AGPL-3.0-or-later for the trial build (#505, #508); the grant texts are pinned.
     assert components["pdfscorebar-first-party"]["disposition"] == "cleared_with_notice"
     assert (
         components["pdfscorebar-first-party"]["grant_manifest_sha256"]
         == policy["reviewed"]["final_windows_build"]["build_manifest_sha256"]
+        == "249773686d78cc67123c4e53bf29092f6fdc00a7dd5b294aeb44ac9247d78b3d"
+    )
+    previous_builds = policy["reviewed"].get("previous_windows_builds", [])
+    assert any(
+        b["build_manifest_sha256"]
+        == "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90"
+        and b["disposition"] == "historical_retained"
+        for b in previous_builds
+    )
+    previous_grants = components["pdfscorebar-first-party"].get("previous_grants", [])
+    assert any(
+        g["grant_manifest_sha256"]
+        == "1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90"
+        for g in previous_grants
     )
     granted = {s["file"] for s in components["pdfscorebar-first-party"]["supplemental"]}
-    assert {"first-party/LICENSE", "first-party/FIRST_PARTY_NOTICE.md"} <= granted
+    assert {
+        "first-party/LICENSE",
+        "first-party/FIRST_PARTY_NOTICE.md",
+        "source/pdfscorebar-builder-99508fdeb59a1cc4611da49707d9f7b5e769e5c9.tar.gz",
+    } <= granted
     # Real Windows build unlocked distributions (#553): setuptools, homr, pip.
     assert policy["distributions"]["setuptools"]["version"] == "84.2.1"
     assert policy["distributions"]["setuptools"]["component"] == "setuptools"
@@ -468,6 +486,18 @@ def test_first_party_source_or_launcher_activates_build_grant_gate(first_party_p
     assert first_party_path in ev.used["pdfscorebar-first-party"]["files"]
     assert set(ev.blocked) == {"pdfscorebar-first-party"}
     assert "owner grant limited to build manifest" in ev.blocked["pdfscorebar-first-party"][0]
+
+    # Previous #553 build manifest must stay fail-closed under the active policy grant.
+    legacy_ev = pc.evaluate(
+        manifest,
+        policy,
+        manifest_sha256="1173dfb44654f25ee2f7b3a3b99e60a22a57e67cc10756055e0540fa84a00e90",
+    )
+    assert legacy_ev.errors == []
+    assert set(legacy_ev.blocked) == {"pdfscorebar-first-party"}
+    assert (
+        "owner grant limited to build manifest" in legacy_ev.blocked["pdfscorebar-first-party"][0]
+    )
 
     # Unreviewed native/model binaries under app/ must still fail closed as errors.
     rogue_files = dict(files, **{"app/rogue.dll": [4, "3" * 64]})

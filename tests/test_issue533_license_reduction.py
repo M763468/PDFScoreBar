@@ -495,7 +495,9 @@ def test_first_party_source_or_launcher_activates_build_grant_gate(first_party_p
     )
     assert legacy_ev.errors == []
     assert set(legacy_ev.blocked) == {"pdfscorebar-first-party"}
-    assert "owner grant limited to build manifest" in legacy_ev.blocked["pdfscorebar-first-party"][0]
+    assert (
+        "owner grant limited to build manifest" in legacy_ev.blocked["pdfscorebar-first-party"][0]
+    )
 
     # Unreviewed native/model binaries under app/ must still fail closed as errors.
     rogue_files = dict(files, **{"app/rogue.dll": [4, "3" * 64]})

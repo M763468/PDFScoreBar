@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import tempfile
 from collections import Counter
 from pathlib import Path
@@ -19,15 +20,18 @@ import fitz
 import numpy as np
 from PIL import Image
 
-from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
+from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY, JobSafetyPolicy
 from src.pipeline.review.final_output import (
     LABEL_MIN_FONT_POINTS,
     STAFF_LINE_WINDOW_FRACTIONS,
+    _derive_output_name,
     _first_page_payload,
+    _load_json_object,
     _physical_page_size,
     _resolve_package_path,
     _row_label_records,
     _show_row_label,
+    _warn_about_number_jump,
     first_five_line_run,
     label_scale_for_page,
     score_staff_spacing_points,
@@ -39,6 +43,9 @@ MARKER = "issue441.experimental.row_numbers.v1"
 FONT_POINTS = 9.0
 MIN_FONT_POINTS = LABEL_MIN_FONT_POINTS
 STAFF_LINE_CLEARANCE_POINTS = 1.0
+SUPPORTED_ANNOTATION_TYPES = frozenset(
+    {"Ink", "Circle", "Square", "Stamp", "FreeText", "Highlight"}
+)
 
 
 class NumberLayerValidationError(ValueError):
@@ -49,9 +56,8 @@ class RenderLimitError(ValueError):
     """A fixed-resolution render would exceed the per-page input limits."""
 
 
-def require_render_within_limits(rect, zoom, *, subject):
+def require_render_within_limits(rect, zoom, *, subject, policy=DEFAULT_JOB_SAFETY_POLICY):
     """Reject, from metadata alone, a render larger than one engine input page may be."""
-    policy = DEFAULT_JOB_SAFETY_POLICY
     width, height = rect.width * zoom, rect.height * zoom
     if not (
         math.isfinite(width)
@@ -63,7 +69,7 @@ def require_render_within_limits(rect, zoom, *, subject):
         raise RenderLimitError(f"{subject} is too large for annotated resume")
 
 
-def require_renderable_document(doc):
+def require_renderable_document(doc, *, policy=DEFAULT_JOB_SAFETY_POLICY):
     """Check every fixed-resolution render of resume and numbering before the first one.
 
     Pages are drawn at up to ZOOM over the whole MediaBox, which the engine's scan
@@ -72,10 +78,12 @@ def require_renderable_document(doc):
     """
     for page in doc:
         number = page.number + 1
-        require_render_within_limits(page.mediabox, ZOOM, subject=f"PDF page {number}")
+        require_render_within_limits(
+            page.mediabox, ZOOM, subject=f"PDF page {number}", policy=policy
+        )
         for note in page.annots() or []:
             require_render_within_limits(
-                note.rect, 1, subject=f"An annotation on PDF page {number}"
+                note.rect, 1, subject=f"An annotation on PDF page {number}", policy=policy
             )
 
 
@@ -602,4 +610,148 @@ def strip_returned_layer(input_pdf, trusted_pdf, trusted_sidecar, original_pdf, 
         "removed_number_count": removed,
         "annotations_preserved": True,
         "method": "attested_ordered_streams_and_full_page_render_v1",
+    }
+
+
+def render_annotated_display_images(
+    *,
+    source_pdf: str | Path,
+    review_root: str | Path,
+    handoff_payload: dict,
+    policy: JobSafetyPolicy = DEFAULT_JOB_SAFETY_POLICY,
+) -> dict:
+    """Render annotation-inclusive display images aligned to annotation-free detection images."""
+    source_pdf_path = Path(source_pdf).resolve()
+    review_root_path = Path(review_root).resolve()
+    pages = handoff_payload.get("pages")
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("Review handoff must contain at least one page")
+
+    with fitz.open(source_pdf_path) as doc:
+        if len(doc) != len(pages):
+            raise ValueError("Annotated PDF page count does not match review handoff")
+        for page, spec in zip(doc, pages, strict=True):
+            page_id = str(spec["page_id"])
+            source_image = _resolve_package_path(
+                review_root_path,
+                spec.get("source_image"),
+                description=f"{page_id}.source_image",
+            )
+            with Image.open(source_image) as probe:
+                size = probe.size
+            crop = page.cropbox
+            page.set_cropbox(page.mediabox)
+            try:
+                if page.mediabox.width <= 0 or page.mediabox.height <= 0:
+                    raise ValueError("Review PDF page has invalid MediaBox")
+                if abs(size[0] / size[1] - page.mediabox.width / page.mediabox.height) > 0.001:
+                    raise ValueError("Review image geometry does not match PDF")
+                scale = size[0] / page.mediabox.width
+                require_render_within_limits(
+                    page.mediabox,
+                    scale,
+                    subject=f"PDF page {page.number + 1}",
+                    policy=policy,
+                )
+                pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, annots=True)
+                rendered = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                if rendered.size != size:
+                    rendered = rendered.resize(size)
+                rel = f"pages/{page_id}/display.png"
+                destination = (review_root_path / rel).resolve()
+                if not destination.is_relative_to(review_root_path):
+                    raise ValueError("Display image path must stay inside review package")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                rendered.save(destination)
+                spec["display_image"] = rel
+            finally:
+                page.set_cropbox(crop)
+    return handoff_payload
+
+
+def _collect_annotated_output_warnings(handoff_payload: dict, run_dir: Path) -> list[str]:
+    warnings: list[str] = []
+    for index, page in enumerate(handoff_payload.get("pages", [])):
+        page_id = str(page["page_id"])
+        page_number = int(page.get("source_page_number", page.get("page_number", index + 1)))
+        numbering_path = run_dir / "outputs" / page_id / "numbering_final.json"
+        page_payload = _first_page_payload(
+            _load_json_object(numbering_path, description=f"{page_id}.numbering_final"),
+            numbering_path,
+        )
+        _warn_about_number_jump(page_payload, page_number, warnings)
+        suppressed_rows: list[str] = []
+        row_records = _row_label_records(
+            page_id=page_id,
+            page_number=page_number,
+            page_payload=page_payload,
+            suppressed_rows=suppressed_rows,
+        )
+        if not row_records and not suppressed_rows:
+            warnings.append(f"{page_id}: no row-start labels were rendered")
+    return warnings
+
+
+def materialize_annotated_final_outputs(
+    *,
+    source_pdf: str | Path,
+    handoff_path: str | Path,
+    run_dir: str | Path,
+    final_root: str | Path,
+    retained_root: str | Path | None = None,
+    output_name: str | None = None,
+) -> dict:
+    """Materialize an annotation-preserving initial numbered PDF and optional retained attestation."""
+    source_pdf_path = Path(source_pdf).resolve()
+    handoff_path_resolved = Path(handoff_path).resolve()
+    run_dir_path = Path(run_dir).resolve()
+    final_root_path = Path(final_root).resolve()
+
+    handoff_payload = _load_json_object(
+        handoff_path_resolved, description="manual correction handoff"
+    )
+    resolved_output_name = _derive_output_name(output_name, handoff_payload)
+    final_root_path.mkdir(parents=True, exist_ok=True)
+    final_pdf = final_root_path / f"{resolved_output_name}_score_numbered.pdf"
+    if final_pdf.exists() or final_pdf.is_symlink():
+        raise FileExistsError(final_pdf)
+
+    records = records_from_run(handoff_path_resolved, run_dir_path)
+    warnings = _collect_annotated_output_warnings(handoff_payload, run_dir_path)
+
+    if retained_root is not None:
+        retained_root_path = Path(retained_root).resolve()
+        retained_root_path.mkdir(parents=True, exist_ok=True)
+        retained_pdf = retained_root_path / "numbered.pdf"
+        sidecar, report = write_number_layer(
+            source_pdf_path, source_pdf_path, records, retained_pdf
+        )
+        attestation = {
+            "schema_version": 1,
+            "source_sha256": report["source_sha256"],
+            "final_pdf": f"{retained_root_path.name}/numbered.pdf",
+            "final_pdf_sha256": report["output_sha256"],
+            "number_layer_sidecar": f"{retained_root_path.name}/numbered.layer.json",
+            "number_layer_sidecar_sha256": sha(sidecar),
+        }
+        (retained_root_path / "attestation.json").write_text(
+            json.dumps(attestation, indent=2) + "\n", encoding="utf-8"
+        )
+        try:
+            os.link(retained_pdf, final_pdf)
+        except OSError:
+            shutil.copy2(retained_pdf, final_pdf)
+    else:
+        with tempfile.TemporaryDirectory(prefix=".annotated-final-", dir=final_root_path) as tmp:
+            staged_pdf = Path(tmp) / "numbered.pdf"
+            _, report = write_number_layer(source_pdf_path, source_pdf_path, records, staged_pdf)
+            os.link(staged_pdf, final_pdf)
+
+    return {
+        "final_pdf": str(final_pdf),
+        "output_name": resolved_output_name,
+        "warnings": warnings,
+        "label_count": report["label_count"],
+        "source_sha256": report["source_sha256"],
+        "output_sha256": report["output_sha256"],
     }

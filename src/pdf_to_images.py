@@ -173,7 +173,11 @@ def render_pdf_to_memory(
     source_bytes: bytes | None = None,
     on_page_rendered: Callable[[int, int], None] | None = None,
     normalize_oversized_scans: bool = False,
+    include_annots: bool = True,
+    render_box: str = "cropbox",
 ) -> List[tuple[int, np.ndarray]]:
+    if render_box not in {"cropbox", "mediabox"}:
+        raise ValueError(f"Unsupported render_box: {render_box!r}")
     if source_bytes is None and not pdf_path.exists():
         raise FileNotFoundError(f"PDF not found: {pdf_path}")
 
@@ -186,21 +190,28 @@ def render_pdf_to_memory(
     with document_source as document:
         for page_index in pages:
             page = document.load_page(page_index)
-            matrix = pdf_render_matrix(
-                page,
-                dpi,
-                normalize_oversized_scans=(
-                    normalize_oversized_scans and target_width is None and target_height is None
-                ),
-            )
-            if matrix.a < dpi / 72.0:
-                logger.info(
-                    "Normalizing oversized scan on PDF page %d from %.1f to %.1f DPI",
-                    page_index + 1,
+            original_cropbox = page.cropbox if render_box == "mediabox" else None
+            if original_cropbox is not None:
+                page.set_cropbox(page.mediabox)
+            try:
+                matrix = pdf_render_matrix(
+                    page,
                     dpi,
-                    matrix.a * 72.0,
+                    normalize_oversized_scans=(
+                        normalize_oversized_scans and target_width is None and target_height is None
+                    ),
                 )
-            pix = page.get_pixmap(matrix=matrix, alpha=keep_alpha)
+                if matrix.a < dpi / 72.0:
+                    logger.info(
+                        "Normalizing oversized scan on PDF page %d from %.1f to %.1f DPI",
+                        page_index + 1,
+                        dpi,
+                        matrix.a * 72.0,
+                    )
+                pix = page.get_pixmap(matrix=matrix, alpha=keep_alpha, annots=include_annots)
+            finally:
+                if original_cropbox is not None:
+                    page.set_cropbox(original_cropbox)
             image = pixmap_to_array(pix, keep_alpha=keep_alpha)
             image = resize_image(
                 image,
@@ -227,6 +238,8 @@ def render_pdf(
     target_height: Optional[int],
     interpolation: str,
     overwrite: bool,
+    include_annots: bool = True,
+    render_box: str = "cropbox",
 ) -> List[Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -238,6 +251,8 @@ def render_pdf(
         target_width=target_width,
         target_height=target_height,
         interpolation=interpolation,
+        include_annots=include_annots,
+        render_box=render_box,
     )
 
     written: List[Path] = []

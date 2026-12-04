@@ -44,7 +44,14 @@ const copy = {
       input_pdf_encrypted: "Password-protected PDFs are unsupported.",
       request_page_out_of_range: "The selected page is outside the PDF.",
       invalid_saved_result: "The saved result could not be verified.",
-      local_job_failed: "No result was published. Check the launcher log."
+      local_job_failed: "No result was published. Check the launcher log.",
+      annotated_pdf_partial_pages_unsupported: "Annotated PDFs require all pages in their original order.",
+      annotated_pdf_embedded_files_unsupported: "Annotated PDFs with embedded files are unsupported.",
+      annotated_pdf_geometry_unsupported: "Annotated PDFs must have zero page rotation and standard page origin.",
+      annotated_pdf_links_unsupported: "Annotated PDFs with interactive links are unsupported.",
+      annotated_pdf_annotation_type_unsupported: "The PDF contains an unsupported annotation type.",
+      annotated_pdf_render_limit_exceeded: "A page or annotation exceeds the annotated PDF size limit.",
+      number_placement_blocked: "Could not find safe space to place measure numbers without overlapping annotations or score ink."
     },
   },
   ja: {
@@ -90,7 +97,14 @@ const copy = {
       input_pdf_encrypted: "パスワード付きPDFには対応していません。",
       request_page_out_of_range: "指定したページがPDFにありません。",
       invalid_saved_result: "保存済みの結果を検証できませんでした。",
-      local_job_failed: "結果を公開できませんでした。起動ログを確認してください。"
+      local_job_failed: "結果を公開できませんでした。起動ログを確認してください。",
+      annotated_pdf_partial_pages_unsupported: "書き込み入りPDFは、全ページを元の順番どおりに指定する必要があります。",
+      annotated_pdf_embedded_files_unsupported: "埋め込みファイルを含む書き込み入りPDFには対応していません。",
+      annotated_pdf_geometry_unsupported: "書き込み入りPDFは、ページ回転が0で標準原点である必要があります。",
+      annotated_pdf_links_unsupported: "対話型リンクを含む書き込み入りPDFには対応していません。",
+      annotated_pdf_annotation_type_unsupported: "書き込み入りPDFに未対応の注釈種類が含まれています。",
+      annotated_pdf_render_limit_exceeded: "ページまたは注釈が、書き込み入りPDFの描画サイズ上限を超えています。",
+      number_placement_blocked: "書き込みや楽譜の印刷と重ならない安全な小節番号の配置場所が見つかりませんでした。"
     },
   },
 };

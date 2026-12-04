@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from src.pipeline.engine_contract import JobResult, JobStatus, ProgressKind
 from src.pipeline.engine_executor import FAILURE_LOGS_NAME, FAILURE_RECORD_NAME
 from src.pipeline.engine_input_safety import DEFAULT_JOB_SAFETY_POLICY
 from src.pipeline.engine_telemetry import PDF_JOB_STAGES, SCORE_DETECTION_AFTER_SR, ProgressEstimate
+from src.pipeline.review.final_output import _sanitize_output_name
 from tools.browser_jobs.timing_history import (
     TimingHistory,
     TimingRecord,
@@ -101,11 +103,12 @@ class Jobs:
                     }
                 ),
             )
+            output_name = _sanitize_output_name(name, is_path=True)
             with self.lock:
                 # Insertion order now matches executor admission, even if uploads finish out of order.
                 self.active.pop(job_id)
                 self.active[job_id] = {"status": "queued", "queued_at": monotonic()}
-                self.worker.submit(self._run, job_id, pdf, pages)
+                self.worker.submit(self._run, job_id, pdf, pages, output_name)
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             with self.lock:
@@ -113,7 +116,7 @@ class Jobs:
             raise
         return job_id
 
-    def _run(self, job_id: str, pdf: Path, pages: list[int]):
+    def _run(self, job_id: str, pdf: Path, pages: list[int], output_name: str | None = None):
         with self.lock:
             estimate = ProgressEstimate(TIMING_STAGES, monotonic())
             self.active[job_id] = {"status": "running", "estimate": estimate}
@@ -141,13 +144,22 @@ class Jobs:
                 estimate.set_references(samples, includes_startup=includes_startup)
 
         try:
+            run_kwargs = {
+                "job_id_factory": lambda: job_id,
+                "on_progress": progress,
+                **({"on_input_validated": validated_input} if self.timings.runtime else {}),
+            }
+            if output_name is not None:
+                params = inspect.signature(self.run_job).parameters
+                if "output_name" in params or any(
+                    param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+                ):
+                    run_kwargs["output_name"] = output_name
             self.run_job(
                 pdf,
                 self.root,
                 pages,
-                job_id_factory=lambda: job_id,
-                on_progress=progress,
-                **({"on_input_validated": validated_input} if self.timings.runtime else {}),
+                **run_kwargs,
             )
             result = self.result(job_id)
             if result.status in READY and workload is not None:

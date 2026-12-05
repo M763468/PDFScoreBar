@@ -11,12 +11,15 @@ import fitz
 from PIL import Image
 
 from src.pipeline.review.number_layer import (
+    SUPPORTED_ANNOTATION_TYPES,
     RenderLimitError,
     require_render_within_limits,
     require_renderable_document,
     strip_returned_layer,
 )
 from tools.review_correction.history import (
+    RETAINED_DIR,
+    current_job_root,
     digest,
     encoded,
     package_path,
@@ -61,14 +64,7 @@ def validate_pdf(source, candidate):
             if page.get_links():
                 raise ValueError("Interactive PDF links are not supported for resume")
             for note in page.annots() or []:
-                if note.type[1] not in {
-                    "Ink",
-                    "Circle",
-                    "Square",
-                    "Stamp",
-                    "FreeText",
-                    "Highlight",
-                }:
+                if note.type[1] not in SUPPORTED_ANNOTATION_TYPES:
                     raise ValueError("Unsupported annotation type in resume PDF")
             original_images = [original.extract_image(x[0])["image"] for x in clean.get_images()]
             uploaded_images = [annotated.extract_image(x[0])["image"] for x in page.get_images()]
@@ -129,6 +125,43 @@ def trusted_numbered_results(package):
             if identity not in seen:
                 seen.add(identity)
                 yield pdf, layer
+
+    try:
+        handoff_path = getattr(package, "handoff_path", None) or (
+            package.root / "manual_correction_input.json"
+        )
+        handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        handoff = {}
+    job_id = handoff.get("source_job_id") if isinstance(handoff, dict) else None
+    job_root = current_job_root(package.root, job_id)
+    if job_root is not None:
+        retained = job_root / RETAINED_DIR
+        initial_dir = retained / "initial_numbered"
+        attestation_path = initial_dir / "attestation.json"
+        if (
+            not retained.is_symlink()
+            and not initial_dir.is_symlink()
+            and attestation_path.is_file()
+            and not attestation_path.is_symlink()
+        ):
+            try:
+                attestation = json.loads(attestation_path.read_text(encoding="utf-8"))
+                pdf = package_path(retained, attestation["final_pdf"])
+                layer = package_path(retained, attestation["number_layer_sidecar"])
+                if (
+                    layer.parent == pdf.parent
+                    and pdf.is_file()
+                    and layer.is_file()
+                    and digest(pdf.read_bytes()) == attestation.get("final_pdf_sha256")
+                    and digest(layer.read_bytes()) == attestation.get("number_layer_sidecar_sha256")
+                ):
+                    identity = (str(pdf), str(layer))
+                    if identity not in seen:
+                        seen.add(identity)
+                        yield pdf, layer
+            except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+                pass
 
 
 def prepare_pdf(package, uploaded, original, output):

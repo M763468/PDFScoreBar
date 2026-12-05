@@ -235,12 +235,34 @@ class PipelineOrchestrator:
         if not images:
             raise FileNotFoundError(f"No images found in {output_dir} matching {image_glob}")
 
+    @staticmethod
+    def _pdf_render_mode(pdf_opts: Dict[str, Any]) -> tuple[bool, str]:
+        include_annots = bool(pdf_opts.get("include_annots", True))
+        render_box = str(pdf_opts.get("render_box", "cropbox"))
+        if render_box not in {"cropbox", "mediabox"}:
+            raise ValueError(f"Unsupported inputs.pdf_to_images.render_box: {render_box!r}")
+        return include_annots, render_box
+
+    @staticmethod
+    def _page_sizes_points(
+        doc: Any, pages: list[int], *, render_box: str
+    ) -> dict[int, list[float]]:
+        return {
+            index: (
+                [doc[index].mediabox.width, doc[index].mediabox.height]
+                if render_box == "mediabox"
+                else [doc[index].rect.width, doc[index].rect.height]
+            )
+            for index in pages
+        }
+
     def _run_pdf_to_images(self) -> tuple[str, list[int], dict[int, list[float]]] | None:
         """Step 1: Convert PDF to images in-process and retain exact source identity."""
         pdf_path = get_nested(self.config, "inputs", "pdf_path")
         pdf_opts = get_nested(self.config, "inputs", "pdf_to_images", default={}) or {}
         if not pdf_path:
             raise ValueError("inputs.pdf_path is required when pdf_to_images is enabled.")
+        include_annots, render_box = self._pdf_render_mode(pdf_opts)
 
         output_dir = self.run_dir / "inputs" / "images"
         ensure_dir(output_dir)
@@ -256,9 +278,7 @@ class PipelineOrchestrator:
         source_sha256 = hashlib.sha256(source_bytes).hexdigest()
         with fitz.open(stream=source_bytes, filetype="pdf") as doc:
             pages = normalise_pages(pdf_opts.get("pages"), doc.page_count)
-            page_sizes_points = {
-                index: [doc[index].rect.width, doc[index].rect.height] for index in pages
-            }
+            page_sizes_points = self._page_sizes_points(doc, pages, render_box=render_box)
 
         logger.info(f"Rendering PDF: {pdf_path} (pages: {pages}) -> {output_dir}")
         from src.pdf_to_images import render_pdf_to_memory
@@ -285,6 +305,8 @@ class PipelineOrchestrator:
             source_bytes=source_bytes,
             on_page_rendered=report_render_progress if self.telemetry is not None else None,
             normalize_oversized_scans=bool(pdf_opts.get("normalize_oversized_scans", False)),
+            include_annots=include_annots,
+            render_box=render_box,
         )
 
         cache = get_image_cache()
@@ -316,6 +338,8 @@ class PipelineOrchestrator:
                     "schema_version": "pipeline.pdf_render_provenance.v1",
                     "source_sha256": source_sha256,
                     "source_pages": pages,
+                    "include_annots": include_annots,
+                    "render_box": render_box,
                     "page_sizes_points": page_sizes_points,
                     "images": {
                         f"{prefix}_{page_index + 1:03d}.{fmt}": hashlib.sha256(
@@ -347,11 +371,10 @@ class PipelineOrchestrator:
         import fitz
 
         pdf_opts = get_nested(self.config, "inputs", "pdf_to_images", default={}) or {}
+        include_annots, render_box = self._pdf_render_mode(pdf_opts)
         with fitz.open(stream=source_bytes, filetype="pdf") as doc:
             pages = normalise_pages(pdf_opts.get("pages"), doc.page_count)
-            page_sizes_points = {
-                index: [doc[index].rect.width, doc[index].rect.height] for index in pages
-            }
+            page_sizes_points = self._page_sizes_points(doc, pages, render_box=render_box)
 
         provenance = load_json(provenance_path)
         if not isinstance(provenance, dict) or provenance.get("schema_version") != (
@@ -362,6 +385,10 @@ class PipelineOrchestrator:
             raise ValueError("cached PDF images were rendered from a different source PDF")
         if provenance.get("source_pages") != pages:
             raise ValueError("cached PDF images do not match the configured page selection")
+        if bool(provenance.get("include_annots", True)) != include_annots:
+            raise ValueError("cached PDF images do not match the annotation rendering mode")
+        if str(provenance.get("render_box", "cropbox")) != render_box:
+            raise ValueError("cached PDF images do not match the configured render box")
         if provenance.get("page_sizes_points") != {
             str(page): size for page, size in page_sizes_points.items()
         }:
@@ -452,6 +479,11 @@ class PipelineOrchestrator:
         # Determine if we skipped disk write during pdf_to_images
         pdf_opts = get_nested(self.config, "inputs", "pdf_to_images", default={}) or {}
         persist_to_disk = self._should_persist_pdf_images(pdf_opts)
+        rendered_include_annots, rendered_render_box = (
+            self._pdf_render_mode(pdf_opts)
+            if (pdf_rendered_this_run or cached_pdf_provenance_verified)
+            else (None, None)
+        )
 
         # Only pass in_memory_images to collect_images if we actually used the cache (i.e. did not persist)
         images = collect_images(
@@ -468,6 +500,8 @@ class PipelineOrchestrator:
             rendered_source_pages=rendered_source_pages,
             rendered_page_sizes_points=rendered_page_sizes_points,
             verified_cached_render=cached_pdf_provenance_verified,
+            rendered_include_annots=rendered_include_annots,
+            rendered_render_box=rendered_render_box,
         )
         logger.info(f"Collected {len(images)} images.")
 

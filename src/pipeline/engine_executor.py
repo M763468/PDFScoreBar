@@ -107,8 +107,37 @@ def _error(
 
 
 def _map_error(exc: BaseException) -> EngineError:
+    from src.pipeline.review.number_layer import NumberLayerValidationError, RenderLimitError
+
     if isinstance(exc, InputSafetyError):
         return exc.to_engine_error()
+    if isinstance(exc, RenderLimitError):
+        return _error(
+            ErrorCategory.RESOURCE,
+            "annotated_pdf_render_limit_exceeded",
+            "A page or annotation exceeds the annotated PDF render limit.",
+            actionable=True,
+            retryable=False,
+            exc=exc,
+        )
+    if isinstance(exc, NumberLayerValidationError):
+        return _error(
+            ErrorCategory.INTERNAL,
+            "annotated_number_layer_validation_failed",
+            "The generated numbered PDF failed annotation preservation validation.",
+            actionable=False,
+            retryable=False,
+            exc=exc,
+        )
+    if isinstance(exc, ValueError) and str(exc).startswith("No safe "):
+        return _error(
+            ErrorCategory.INPUT,
+            "number_placement_blocked",
+            "Could not find a safe placement for measure numbers without overlapping existing content or annotations.",
+            actionable=True,
+            retryable=False,
+            exc=exc,
+        )
     if isinstance(exc, ContractValidationError):
         return _error(
             ErrorCategory.INVALID_REQUEST,
@@ -404,6 +433,8 @@ class PipelineJobExecutor:
         pages: tuple[int, ...],
         job_id: str,
         work_root: Path,
+        include_annots: bool = True,
+        render_box: str = "cropbox",
     ) -> Path:
         from src.pipeline.core import write_yaml
 
@@ -425,6 +456,8 @@ class PipelineJobExecutor:
             {
                 "dpi": dpi,
                 "normalize_oversized_scans": normalize_oversized_scans,
+                "include_annots": include_annots,
+                "render_box": render_box,
                 "pages": ",".join(str(page) for page in pages),
                 "target_width": None,
                 "target_height": None,
@@ -533,6 +566,7 @@ class PipelineJobExecutor:
                 render_dpi=dpi,
                 normalize_oversized_scans=normalize_oversized_scans,
                 policy=self.safety_policy,
+                preserve_annotations=True,
             )
             source_name = meta.source_name
             requested = len(meta.selected_pages)
@@ -570,8 +604,12 @@ class PipelineJobExecutor:
                 render_dpi=dpi,
                 normalize_oversized_scans=normalize_oversized_scans,
                 policy=self.safety_policy,
+                preserve_annotations=True,
             )
-            if staged_meta.sha256 != meta.sha256:
+            if (
+                staged_meta.sha256 != meta.sha256
+                or staged_meta.has_annotations != meta.has_annotations
+            ):
                 raise InputSafetyError(
                     category=ErrorCategory.INPUT,
                     code="input_pdf_changed_during_staging",
@@ -608,6 +646,8 @@ class PipelineJobExecutor:
                 pages=meta.selected_pages,
                 job_id=job_id,
                 work_root=work_root,
+                include_annots=not meta.has_annotations,
+                render_box="mediabox" if meta.has_annotations else "cropbox",
             )
 
             telemetry = TelemetryRecorder(
@@ -648,14 +688,53 @@ class PipelineJobExecutor:
                         source_job_id=job_id,
                         output_name=output_name,
                     )
+                    if meta.has_annotations:
+                        from src.pipeline.review.number_layer import render_annotated_display_images
 
-                final_summary = self._final_builder()(
-                    handoff_path=internal_handoff,
-                    corrected_run_dir=run_dir,
-                    final_root=staging / "final",
-                    review_root=work_root / ".final_summary",
-                    output_name=output_name,
-                )
+                        public_handoff = public_review / "manual_correction_input.json"
+                        public_payload = json.loads(public_handoff.read_text(encoding="utf-8"))
+                        render_annotated_display_images(
+                            source_pdf=staged_input,
+                            review_root=public_review,
+                            handoff_payload=public_payload,
+                            policy=self.safety_policy,
+                        )
+                        public_payload["annotated_source"] = {
+                            "schema_version": 1,
+                            "source_sha256": meta.sha256,
+                            "has_annotations": True,
+                            "render_box": "mediabox",
+                            "detection_include_annots": False,
+                        }
+                        public_handoff.write_text(
+                            json.dumps(public_payload, indent=2, ensure_ascii=False) + "\n",
+                            encoding="utf-8",
+                        )
+
+                if meta.has_annotations and self.final_materializer is None:
+                    from src.pipeline.review.number_layer import materialize_annotated_final_outputs
+
+                    retained_initial = (
+                        work_root / "initial_numbered"
+                        if request.output_profile in {OutputProfile.REVIEW, OutputProfile.DEBUG}
+                        else None
+                    )
+                    final_summary = materialize_annotated_final_outputs(
+                        source_pdf=staged_input,
+                        handoff_path=internal_handoff,
+                        run_dir=run_dir,
+                        final_root=staging / "final",
+                        retained_root=retained_initial,
+                        output_name=output_name,
+                    )
+                else:
+                    final_summary = self._final_builder()(
+                        handoff_path=internal_handoff,
+                        corrected_run_dir=run_dir,
+                        final_root=staging / "final",
+                        review_root=work_root / ".final_summary",
+                        output_name=output_name,
+                    )
                 final_pdf = Path(str(final_summary["final_pdf"]))
                 final_root = (staging / "final").resolve()
                 final_pdf = final_pdf.resolve()

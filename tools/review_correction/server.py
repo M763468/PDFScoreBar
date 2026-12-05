@@ -138,6 +138,7 @@ class ReviewPackage:
             raise ValueError("Correction outputs overlap review artifacts")
         payload = load_manual_correction_handoff(handoff)
         self.resume = payload.get("resume")
+        self.annotated_source = payload.get("annotated_source")
         if self.resume:
             rel = payload["resume"]["input_pdf"]
             self.reads[rel] = package_path(self.root, rel)
@@ -150,9 +151,14 @@ class ReviewPackage:
         self.structure_cache: dict = {}
 
     def session_info(self, session: str | None) -> dict:
-        if not self.resume:
-            return {"id": session, "annotations": False}
-        return {"id": session, "annotations": self.has_annotations}
+        if self.resume:
+            return {"id": session, "annotations": self.has_annotations}
+        if (
+            isinstance(self.annotated_source, dict)
+            and self.annotated_source.get("has_annotations") is True
+        ):
+            return {"id": session, "annotations": True}
+        return {"id": session, "annotations": False}
 
     @cached_property
     def has_annotations(self) -> bool | None:

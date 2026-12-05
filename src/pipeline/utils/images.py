@@ -117,6 +117,8 @@ def resolve_source_page_references(
     rendered_source_pages: List[int] | None = None,
     rendered_page_sizes_points: Dict[int, List[float]] | None = None,
     verified_cached_render: bool = False,
+    rendered_include_annots: bool | None = None,
+    rendered_render_box: str | None = None,
 ) -> List[Dict[str, Any] | None]:
     """Return physical PDF provenance for a direct render or verified render cache.
 
@@ -174,6 +176,14 @@ def resolve_source_page_references(
     if rendered_page_sizes_points is not None:
         for reference in references:
             reference["page_size_points"] = rendered_page_sizes_points[reference["source_page"]]
+    if rendered_render_box == "mediabox" or rendered_include_annots is False:
+        effective_box = rendered_render_box or "cropbox"
+        effective_annots = (
+            True if rendered_include_annots is None else bool(rendered_include_annots)
+        )
+        for reference in references:
+            reference["render_box"] = effective_box
+            reference["include_annots"] = effective_annots
     return references
 
 

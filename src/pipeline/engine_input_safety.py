@@ -95,6 +95,7 @@ class ValidatedPdfMetadata:
     render_dpi: float
     pages: tuple[ValidatedPageMetadata, ...]
     total_render_pixels: int
+    has_annotations: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -114,6 +115,7 @@ class ValidatedPdfMetadata:
                 for page in self.pages
             ],
             "total_render_pixels": self.total_render_pixels,
+            "has_annotations": self.has_annotations,
         }
 
 
@@ -433,6 +435,7 @@ def validate_local_pdf(
     render_dpi: float = 300.0,
     normalize_oversized_scans: bool = False,
     policy: JobSafetyPolicy = DEFAULT_JOB_SAFETY_POLICY,
+    preserve_annotations: bool = False,
 ) -> ValidatedPdfMetadata:
     """Parse metadata and reject unsafe work before page rendering/inference."""
 
@@ -453,6 +456,7 @@ def validate_local_pdf(
             debug={"reason": "empty input"},
         )
 
+    has_annotations = False
     try:
         import fitz
 
@@ -481,14 +485,95 @@ def validate_local_pdf(
                     debug={"page_count": page_count, "limit": policy.max_document_pages},
                 )
             selected = _selected_pages(requested_pages, page_count=page_count, policy=policy)
+            has_annotations = any(page.first_annot is not None for page in document)
+            annotated_mode = preserve_annotations and has_annotations
+            if annotated_mode:
+                from src.pipeline.review.number_layer import (
+                    SUPPORTED_ANNOTATION_TYPES,
+                    RenderLimitError,
+                    require_render_within_limits,
+                )
+                from src.pipeline.review.number_layer import (
+                    ZOOM as NUMBER_LAYER_ZOOM,
+                )
+
+                if selected != tuple(range(1, page_count + 1)):
+                    raise _error(
+                        ErrorCategory.INVALID_REQUEST,
+                        "annotated_pdf_partial_pages_unsupported",
+                        "Annotated PDFs currently require all pages in original order.",
+                    )
+                if document.embfile_count():
+                    raise _error(
+                        ErrorCategory.INPUT,
+                        "annotated_pdf_embedded_files_unsupported",
+                        "Annotated PDFs with embedded files are not supported.",
+                    )
             pages: list[ValidatedPageMetadata] = []
             total_pixels = 0
             for page_number in selected:
                 page = document.load_page(page_number - 1)
-                matrix = pdf_render_matrix(
-                    page, dpi, normalize_oversized_scans=normalize_oversized_scans
-                )
-                render_box = (page.rect * matrix).irect
+                if annotated_mode:
+                    if page.rotation != 0 or page.mediabox.top_left != fitz.Point(0, 0):
+                        raise _error(
+                            ErrorCategory.INPUT,
+                            "annotated_pdf_geometry_unsupported",
+                            "Annotated PDFs must have zero rotation and standard page origin.",
+                            debug={"page_number": page_number},
+                        )
+                    if page.get_links():
+                        raise _error(
+                            ErrorCategory.INPUT,
+                            "annotated_pdf_links_unsupported",
+                            "Annotated PDFs with interactive links are not supported.",
+                            debug={"page_number": page_number},
+                        )
+                    try:
+                        require_render_within_limits(
+                            page.mediabox,
+                            NUMBER_LAYER_ZOOM,
+                            subject=f"PDF page {page_number}",
+                            policy=policy,
+                        )
+                        for note in page.annots() or []:
+                            note_type = note.type[1]
+                            if note_type not in SUPPORTED_ANNOTATION_TYPES:
+                                raise _error(
+                                    ErrorCategory.INPUT,
+                                    "annotated_pdf_annotation_type_unsupported",
+                                    "An annotation type in the PDF is not supported.",
+                                    debug={
+                                        "page_number": page_number,
+                                        "annotation_type": note_type,
+                                    },
+                                )
+                            require_render_within_limits(
+                                note.rect,
+                                1,
+                                subject=f"An annotation on PDF page {page_number}",
+                                policy=policy,
+                            )
+                    except RenderLimitError as exc:
+                        raise _error(
+                            ErrorCategory.RESOURCE,
+                            "annotated_pdf_render_limit_exceeded",
+                            "A page or annotation exceeds the annotated PDF render limit.",
+                            debug={"page_number": page_number, "message": str(exc)},
+                        ) from exc
+                    original_cropbox = page.cropbox
+                    page.set_cropbox(page.mediabox)
+                    try:
+                        matrix = pdf_render_matrix(
+                            page, dpi, normalize_oversized_scans=normalize_oversized_scans
+                        )
+                        render_box = (page.rect * matrix).irect
+                    finally:
+                        page.set_cropbox(original_cropbox)
+                else:
+                    matrix = pdf_render_matrix(
+                        page, dpi, normalize_oversized_scans=normalize_oversized_scans
+                    )
+                    render_box = (page.rect * matrix).irect
                 width, height = int(render_box.width), int(render_box.height)
                 if width <= 0 or height <= 0:
                     raise _error(
@@ -546,4 +631,5 @@ def validate_local_pdf(
         render_dpi=dpi,
         pages=tuple(pages),
         total_render_pixels=total_pixels,
+        has_annotations=has_annotations,
     )

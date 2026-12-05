@@ -17,8 +17,10 @@ stays in each attempt's `corrected/final/` directory.
 Both PDF outputs omit row-start number 1, including after a movement reset. Pickup number
 0 and subsequent row-start numbers are eligible for display. The final summary and annotated
 PDF sidecar list intentionally suppressed row IDs separately from drawn labels.
-Every numbered PDF (the initial raster, the corrected raster and the annotated-resume
-number layer) derives one label scale for the score from its unchanged source page images.
+Every numbered PDF (the initial raster, the initial annotated number layer, the corrected
+raster, and the annotated/annotated-resume number layer) derives one label scale for the
+score from its unchanged source page images (rendered over MediaBox without annotations when
+the initial input is an annotated PDF).
 Printed staff spacing is measured by looking for repeated, evenly spaced five-line runs in
 overlapping horizontal strips; detected staff boxes, `unit_size` from the staff mask,
 manual corrections and individual divisi voices do not set the font. A page yields a value

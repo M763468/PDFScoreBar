@@ -145,6 +145,7 @@ def run_local_job(
     output_root: Path,
     pages: list[int] | None = None,
     *,
+    output_name: str | None = None,
     job_id_factory=None,
     on_progress=None,
     on_input_validated=None,
@@ -163,11 +164,16 @@ def run_local_job(
         **({"job_id_factory": job_id_factory} if job_id_factory is not None else {}),
         **({"on_input_validated": on_input_validated} if on_input_validated is not None else {}),
     )
+    overrides: dict[str, object] = {}
+    if pages:
+        overrides["pages"] = pages
+    if isinstance(output_name, str) and output_name.strip():
+        overrides["output_name"] = output_name
     result = executor(
         JobRequest(
             input={"kind": "local_path", "reference": pdf.name},
             output_profile=OutputProfile.REVIEW,
-            config_overrides={"pages": pages} if pages else {},
+            config_overrides=overrides,
         ),
         on_progress=on_progress,
     )

@@ -476,29 +476,45 @@ class CorrectionApplication:
                 json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
             )
             resume = payload.get("resume")
+            annotated_source = payload.get("annotated_source")
+            use_number_layer = bool(resume) or (
+                isinstance(annotated_source, dict)
+                and annotated_source.get("has_annotations") is True
+            )
             run = apply_corrections_and_rerun(
                 snapshot_handoff,
                 output_root=attempt,
                 run_id="corrected",
                 overwrite=False,
-                generate_final_pdf=not bool(resume),
+                generate_final_pdf=not use_number_layer,
             )
             layer_identity = {}
-            if resume:
+            if use_number_layer:
                 from src.pipeline.review.final_output import _derive_output_name
                 from src.pipeline.review.number_layer import records_from_run, write_number_layer
                 from tools.review_correction.history import package_path
 
-                annotated = package_path(review, resume["input_pdf"])
-                if hashlib.sha256(annotated.read_bytes()).hexdigest() != resume["input_sha256"]:
-                    raise ValueError("Annotated input changed after resume")
-                if resume.get("background_pdf"):
-                    annotated = package_path(review, resume["background_pdf"])
+                if resume:
+                    annotated = package_path(review, resume["input_pdf"])
+                    if hashlib.sha256(annotated.read_bytes()).hexdigest() != resume["input_sha256"]:
+                        raise ValueError("Annotated input changed after resume")
+                    if resume.get("background_pdf"):
+                        annotated = package_path(review, resume["background_pdf"])
+                        if (
+                            hashlib.sha256(annotated.read_bytes()).hexdigest()
+                            != resume["background_sha256"]
+                        ):
+                            raise ValueError("Normalized annotated background changed after resume")
+                else:
+                    annotated = attempt / "retained" / "source.pdf"
+                    expected_sha = annotated_source.get("source_sha256")
                     if (
-                        hashlib.sha256(annotated.read_bytes()).hexdigest()
-                        != resume["background_sha256"]
+                        annotated.is_symlink()
+                        or not annotated.is_file()
+                        or not isinstance(expected_sha, str)
+                        or hashlib.sha256(annotated.read_bytes()).hexdigest() != expected_sha
                     ):
-                        raise ValueError("Normalized annotated background changed after resume")
+                        raise ValueError("Original annotated PDF provenance is missing or changed")
                 final_dir = run / "final"
                 final_dir.mkdir(exist_ok=True)
                 output_name = _derive_output_name(
@@ -512,12 +528,19 @@ class CorrectionApplication:
                 layer_identity = {
                     "number_layer_sidecar": str(sidecar.resolve()),
                     "number_layer_sidecar_sha256": hashlib.sha256(sidecar.read_bytes()).hexdigest(),
-                    "resume_checkpoint_id": resume["checkpoint_id"],
-                    "resume_input_sha256": resume["input_sha256"],
-                    "removed_returned_number_count": (resume.get("roundtrip") or {}).get(
-                        "removed_number_count", 0
-                    ),
                 }
+                if resume:
+                    layer_identity.update(
+                        {
+                            "resume_checkpoint_id": resume["checkpoint_id"],
+                            "resume_input_sha256": resume["input_sha256"],
+                            "removed_returned_number_count": (resume.get("roundtrip") or {}).get(
+                                "removed_number_count", 0
+                            ),
+                        }
+                    )
+                else:
+                    layer_identity["annotated_source_sha256"] = expected_sha
                 summary_path = run / "review/correction_summary.json"
                 report = json.loads(summary_path.read_text(encoding="utf-8"))
                 report["final_pdf"] = str(numbered.resolve())

@@ -93,13 +93,20 @@ per-page render matrix used by `get_pixmap()`. They bound output amplification,
 but they cannot prove that a pathological PDF has cheap parsing/rendering
 complexity.
 
-Annotated-PDF resume and its numbering layer render at fixed scales: up to 144 DPI over
+Initial annotated-PDF jobs (`preserve_annotations=True` in the engine executor),
+annotated-PDF resume, and the numbering layer render at fixed scales: up to 144 DPI over
 the whole MediaBox, and each annotation alone at 72 DPI over its own rectangle. Scan
 normalization and CropBox-based preflight do not bound those sizes. Before the first such
-render, resume and numbering therefore apply the default per-page width, height and pixel
-limits to every MediaBox at 144 DPI and every annotation rectangle at 72 DPI, and to the
-review-raster scale before it is used. A page beyond them (more than 6,000 pt on a side or
-16,000,000 square points) can be numbered by a job but is rejected for annotated resume.
+render, preflight, resume, and numbering therefore apply the default per-page width, height
+and pixel limits to every MediaBox at 144 DPI and every annotation rectangle at 72 DPI, and
+to the review-raster scale before it is used. A page beyond them (more than 6,000 pt on a
+side or 16,000,000 square points) can be numbered by a non-annotated job but is rejected for
+annotated processing/resume.
+When an input PDF already contains annotations, preflight also requires all pages in
+original order, zero rotation, standard `(0, 0)` MediaBox origin, no embedded files or
+interactive links, and only supported native annotation types (`Ink`, `Circle`, `Square`,
+`Stamp`, `FreeText`, `Highlight`), and evaluates detection render dimensions over the full
+MediaBox.
 This check uses the default policy, applies per page without a document total, and does not
 bound the decoded size of embedded images.
 
@@ -221,6 +228,9 @@ Preflight failures map into the existing v1 `EngineError` envelope.
 | render dimension exceeds policy | `resource` | `input_pdf_render_dimension_limit_exceeded` | false |
 | page pixels exceed policy | `resource` | `input_pdf_render_pixels_limit_exceeded` | false |
 | total render pixels exceed policy | `resource` | `input_pdf_total_render_pixels_limit_exceeded` | false |
+| annotated PDF partial/reordered pages | `invalid_request` | `annotated_pdf_partial_pages_unsupported` | false |
+| annotated PDF with embedded files / links / unsupported geometry or annotation type | `input` | `annotated_pdf_embedded_files_unsupported` / `annotated_pdf_links_unsupported` / `annotated_pdf_geometry_unsupported` / `annotated_pdf_annotation_type_unsupported` | false |
+| annotated PDF page or annotation exceeds render limits | `resource` | `annotated_pdf_render_limit_exceeded` | false |
 | OS reports disk full during execution (`ENOSPC`) | `resource` | `disk_capacity_exhausted` | true |
 
 Configured limit rejection is a non-success engine result. It must not be

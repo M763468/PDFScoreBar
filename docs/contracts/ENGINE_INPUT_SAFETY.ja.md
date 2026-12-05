@@ -1,10 +1,10 @@
 # エンジンの信頼できないPDFに対する安全性契約
 
-<!-- translation: {"original":"ENGINE_INPUT_SAFETY.md","source":{"sha256":"41516a002f8c85506f9d7a958023a917e051881815070adf6a03fcc88a649907"},"state":"reviewed"} -->
+<!-- translation: {"original":"ENGINE_INPUT_SAFETY.md","source":{"sha256":"1ce70381dbcf266a7db9fd338ef03a107a71c389b326080ff0cad063344da9b7"},"state":"reviewed"} -->
 
 [English / 原文](ENGINE_INPUT_SAFETY.md)（英語正本）
 
-翻訳元: same PR / SHA-256 `41516a002f8c85506f9d7a958023a917e051881815070adf6a03fcc88a649907`。状態: `reviewed`。全文の意味・制約・例外を原文と照合し、日本語の可読性も確認済み。
+翻訳元: same PR / SHA-256 `1ce70381dbcf266a7db9fd338ef03a107a71c389b326080ff0cad063344da9b7`。状態: `reviewed`。全文の意味・制約・例外を原文と照合し、日本語の可読性も確認済み。
 
 本書は、バージョン付きエンジン境界を通して1つの信頼できないPDFを処理するための、規範となるIssue #338の安全性契約である。
 
@@ -75,7 +75,7 @@
 
 ページ・ピクセル制限は、PyMuPDFのページ形状と、`get_pixmap()` が使うページごとの行列から事前に計算する。出力の増幅を制限するが、極端な構造を持つPDFの解析・レンダリングの処理負荷が軽いことまでは保証できない。
 
-書き込み入りPDFの再開と番号レイヤーは固定の倍率で描画する。MediaBox全体を最大144 DPIで、各注釈をその矩形について単独で72 DPIで描画する。これらの寸法は、スキャンの寸法補正やCropBoxに基づく事前検証では制限されない。そのため再開と番号付けは、最初の描画より前に、すべてのMediaBoxの144 DPIでの寸法とすべての注釈矩形の72 DPIでの寸法、さらにレビュー画像に合わせる倍率を使う前の寸法へ、ページごとの幅・高さ・ピクセル数の既定上限を適用する。これを超えるページ（1辺が6,000ptを超えるか、面積が16,000,000平方ptを超える）は、ジョブで番号付けできても、書き込み入りPDFの再開では拒否する。この判定は既定のポリシーを使い、ページ単位で適用して文書全体の合計は制限せず、埋め込み画像の展開後の大きさも制限しない。
+書き込み入りPDFの初回ジョブ（エンジン実行器で `preserve_annotations=True` を指定）、書き込み入りPDFの再開、番号レイヤーは固定の倍率で描画する。MediaBox全体を最大144 DPIで、各注釈をその矩形について単独で72 DPIで描画する。これらの寸法は、スキャンの寸法補正やCropBoxに基づく事前検証では制限されない。そのため事前検証、再開、番号付けは、最初の描画より前に、すべてのMediaBoxの144 DPIでの寸法とすべての注釈矩形の72 DPIでの寸法、さらにレビュー画像に合わせる倍率を使う前の寸法へ、ページごとの幅・高さ・ピクセル数の既定上限を適用する。これを超えるページ（1辺が6,000ptを超えるか、面積が16,000,000平方ptを超える）は、非書き込みPDFのジョブで番号付けできても、書き込み入りPDFの処理・再開では拒否する。入力PDFがすでに注釈を含む場合、事前検証ではさらに元の全ページが順番どおりであること、ページ回転がゼロであること、MediaBoxの原点が標準の `(0, 0)` であること、埋め込みファイルや対話型リンクがないこと、サポート対象のネイティブ注釈種別（`Ink`、`Circle`、`Square`、`Stamp`、`FreeText`、`Highlight`）のみであることを要求し、検出描画寸法もMediaBox全体で評価する。この判定は既定のポリシーを使い、ページ単位で適用して文書全体の合計は制限せず、埋め込み画像の展開後の大きさも制限しない。
 
 ## 4. PDF 事前検証契約
 
@@ -163,6 +163,9 @@ v1の `config_overrides.output_name` は、呼び出し側に見えるファイ�
 | レンダリング寸法が方針を超過 | `resource` | `input_pdf_render_dimension_limit_exceeded` | false |
 | ページピクセル数が方針を超過 | `resource` | `input_pdf_render_pixels_limit_exceeded` | false |
 | 総レンダリングピクセル数が方針を超過 | `resource` | `input_pdf_total_render_pixels_limit_exceeded` | false |
+| 書き込み入りPDFの部分ページ・並べ替え指定 | `invalid_request` | `annotated_pdf_partial_pages_unsupported` | false |
+| 書き込み入りPDFの埋め込みファイル・リンク・未対応幾何・未対応注釈種別 | `input` | `annotated_pdf_embedded_files_unsupported` / `annotated_pdf_links_unsupported` / `annotated_pdf_geometry_unsupported` / `annotated_pdf_annotation_type_unsupported` | false |
+| 書き込み入りPDFのページまたは注釈が描画上限を超過 | `resource` | `annotated_pdf_render_limit_exceeded` | false |
 | 実行中にOSが容量不足（`ENOSPC`）を報告 | `resource` | `disk_capacity_exhausted` | true |
 
 設定上限による拒否は、エンジンの非成功結果となる。変更なしで自動再試行してはならず、不完全な最終/レビュー成果物を公開してはならない。

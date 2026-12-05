@@ -109,6 +109,16 @@ launcher for that directory.
 1. Choose a score PDF and, optionally, enter page numbers such as `1, 2, 5`.
    Click **Start numbering**. The upload limit is 256 MiB and the engine
    checks the PDF, page selection, and render limits before processing.
+   If the PDF already contains supported native annotations (`Ink`, `Circle`,
+   `Square`, `Stamp`, `FreeText`, or `Highlight`), detection renders the full
+   MediaBox without annotations (`annots=False`), while the initial numbered
+   PDF, review canvas (`display_image`), and subsequent correction outputs
+   preserve the original annotations, CropBoxes, and background. Supported
+   annotated inputs must include all original pages in order, have zero page
+   rotation, standard `(0, 0)` MediaBox origin, no embedded files or
+   interactive links, and satisfy the annotated render limits.
+   Output PDFs are named `<input_stem>_score_numbered.pdf` from the uploaded
+   or input filename stem.
 2. The job list shows the queue position, current and remaining steps, and elapsed
    time. Page counts apply to the current step. The time since the last engine
    update can grow during a long step and cannot tell whether work is advancing.
@@ -347,7 +357,8 @@ annotations larger than 12,000 pt on a side or 64,000,000 square points, are rej
 before rendering.
 An annotation-only MobileSheets re-export of a numbered PDF can also be resumed
 from the review that generated it, while its successful PDF and `.layer.json` remain
-available. The application verifies the complete page content, owned numbering streams,
+available (including the retained initial numbered PDF and sidecar when the job
+started directly from an annotated PDF). The application verifies the complete page content, owned numbering streams,
 background and rendering against that saved result, removes only its old numbers, and
 preserves the new handwriting. Internal PDF object numbers may change. A rewritten
 background, changed page content or missing provenance is rejected.

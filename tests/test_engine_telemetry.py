@@ -10,6 +10,7 @@ from src.pipeline.engine_contract import (
 )
 from src.pipeline.engine_telemetry import (
     SCORE_DETECTION_AFTER_SR,
+    SOURCE_PAGE_COMPLETED_DETAIL_CODE,
     SR_COMPLETED_DETAIL_CODE,
     TELEMETRY_SUMMARY_SCHEMA,
     ProgressEstimate,
@@ -377,3 +378,54 @@ def test_progress_estimate_never_reports_negative_times():
     view = estimate.snapshot(5)
     assert view["elapsed_seconds"] == 0
     assert view["last_event_seconds"] == 0
+
+
+def test_source_page_progress_scopes_counts_without_moving_phase_or_forecast():
+    def event(sequence, kind="stage_progress", stage="score_detection", completed=None):
+        extra = (
+            {
+                "completed_units": completed,
+                "total_units": 19,
+                "unit": "page",
+                "detail_code": SOURCE_PAGE_COMPLETED_DETAIL_CODE,
+            }
+            if completed
+            else {}
+        )
+        return ProgressEvent("job", sequence, kind, stage, **extra)
+
+    plan = ("job", "score_detection", SCORE_DETECTION_AFTER_SR, "numbering")
+    samples = ((1, 30, 60, 10), (1, 90, 62, 8), (1, 60, 61, 9))
+    observed, silent = ProgressEstimate(plan, 0), ProgressEstimate(plan, 0)
+    for estimate in (observed, silent):
+        estimate.set_references(samples, includes_startup=False)
+        estimate.observe(event(0, "stage_started"), 1)
+        estimate.observe(
+            ProgressEvent(
+                "job", 1, "stage_progress", "score_detection", detail_code=SR_COMPLETED_DETAIL_CODE
+            ),
+            45,
+        )
+    observed.observe(event(2, completed=2), 50)
+    observed.observe(event(2, completed=19), 51)  # duplicate sequence
+    observed.observe(event(1, completed=1), 51)  # out of order
+    assert observed.event.completed_units == 2
+    view, baseline = observed.snapshot(55), silent.snapshot(55)
+    assert view.pop("detection_source_pages") is True
+    assert view.pop("last_event_seconds") == 5
+    assert baseline.pop("last_event_seconds") == 10
+    assert view == baseline
+    assert view["remaining_seconds"] is not None
+    assert observed.starts == silent.starts
+
+    observed.observe(event(3, "stage_completed"), 105)
+    assert "detection_source_pages" not in observed.snapshot(105)
+    observed.observe(event(4, "stage_started", "numbering"), 105)
+    silent.observe(event(2, "stage_started", "numbering"), 105)
+    assert observed.measured(115) == silent.measured(115)
+
+    failed = ProgressEstimate(plan, 0)
+    failed.observe(event(0, completed=2), 1)
+    failed.observe(event(1, "job_failed", "job"), 2)
+    failed.observe(event(2, completed=3), 3)  # after terminal
+    assert "detection_source_pages" not in failed.snapshot(3)

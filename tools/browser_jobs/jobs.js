@@ -23,6 +23,8 @@ const copy = {
     queuePosition: "Queue position", waiting: "Time in queue",
     startEta: "Estimated time until start", startUnknown: "Start time unavailable",
     imagesReady: "Score images prepared",
+    sourcePages: (done, total) =>
+      "Page analysis " + done + " of " + total + " done; score detection has further work",
     aboutMinutes: n => "about " + n + " min",
     compile: "The first GPU run may spend additional time compiling kernels.",
     quiet: "Time since an update alone cannot tell whether work is advancing.",
@@ -76,6 +78,8 @@ const copy = {
     queuePosition: "待機順", waiting: "待機時間",
     startEta: "開始までの目安", startUnknown: "開始時間は推定できません",
     imagesReady: "楽譜画像の準備が完了",
+    sourcePages: (done, total) =>
+      "ページごとの解析 " + done + " / " + total + "ページ完了（楽譜の認識には後続の処理があります）",
     aboutMinutes: n => "約" + n + "分",
     compile: "GPU の初回実行は、カーネルのコンパイルに時間がかかる場合があります。",
     quiet: "通知の間隔だけでは処理が進んでいるか判断できません。",
@@ -225,7 +229,9 @@ function render() {
       status.textContent += " · " + step + (text.stages[stage_id] || stage_id);
       if (job.activity.detection_images_ready) status.textContent += " · " + text.imagesReady;
     }
-    if (job.progress) {
+    if (job.activity?.detection_source_pages && job.progress) {
+      status.textContent += " · " + text.sourcePages(job.progress.completed_units, job.progress.total_units);
+    } else if (job.progress) {
       const {kind, stage_id, page_number, completed_units, total_units, unit} = job.progress;
       if (kind === "stage_completed" && stage_id !== "artifact_materialization") status.textContent += " · " + text.stageFinished;
       if (page_number) status.textContent += " · " + text.page + " " + page_number;

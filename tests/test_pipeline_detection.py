@@ -287,3 +287,214 @@ def pytest_collection_modifyitems(items):
         assert result.returncode != 0
         assert "TEST_REACHED_PIPELINE_WITH_ISOLATED_CONFIG" in output
         assert "1 skipped" not in output
+
+
+# Issue #572: per-page source notifications follow verified, input-ordered collection.
+
+
+def _source_detector(tmp_path, monkeypatch, count, *, workers, execute=None, on_page=None, **extra):
+    """Batch-SR detector with real SourceJobs scheduling and no model processes."""
+    from src.pipeline.detection import profile_sources_batch_sr as batch
+    from src.pipeline.detection.maintained_profile_hybrid import (
+        BatchSRVerifiedProfileHybridDetector,
+    )
+
+    images = [tmp_path / "score" / f"page_{number:03d}.png" for number in range(1, count + 1)]
+    images[0].parent.mkdir(exist_ok=True)
+    for image in images:
+        image.write_bytes(b"page")
+    seen = []
+
+    def record(completed, total):
+        seen.append((completed, total))
+        if on_page is not None:
+            on_page(completed, total)
+
+    detector = BatchSRVerifiedProfileHybridDetector(
+        det_cfg={"sr_scale": 4, "enable_sr": True},
+        images=images,
+        run_id="issue572",
+        project_root=tmp_path,
+        dry_run=extra.get("dry_run", False),
+        skip_existing=False,
+        profile_name="maintained_original",
+        **({"on_source_page_completed": record} if extra.get("observe", True) else {}),
+    )
+    monkeypatch.setattr(
+        detector,
+        "_batch_sr_worker",
+        lambda **kwargs: ({image.resolve(): {} for image in images}, ["sr"], {}),
+    )
+    monkeypatch.setattr(batch, "available_resources", lambda: (64, 8, "test"))
+    monkeypatch.setattr(
+        batch, "select_workers", lambda *args, **kwargs: {"selected_workers": workers}
+    )
+
+    def worker(*, image, **kwargs):
+        if execute is not None:
+            override = execute(image)
+            if override is not None:
+                return override, ["worker", image.stem]
+        detections = image.with_suffix(".json")
+        detections.write_text("[]", encoding="utf-8")
+        return {"image": str(image), "current_sr_detection": str(detections)}, [
+            "worker",
+            image.stem,
+        ]
+
+    monkeypatch.setattr(detector, "_source_page_worker", worker)
+
+    def generate():
+        return detector._generate_page_sources(
+            baseline_output=tmp_path / "hybrid" / "baseline",
+            support_output=tmp_path / "hybrid" / "support",
+        )
+
+    return images, seen, generate
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_source_pages_are_reported_once_each_in_collection_order(tmp_path, monkeypatch, workers):
+    images, seen, generate = _source_detector(tmp_path, monkeypatch, 3, workers=workers)
+    detections, commands = generate()
+    assert seen == [(1, 3), (2, 3), (3, 3)]
+    assert list(detections) == images
+
+    silent_images, silent, silent_generate = _source_detector(
+        tmp_path, monkeypatch, 3, workers=workers, observe=False
+    )
+    (tmp_path / "hybrid" / "source_page_workers" / "schedule.jsonl").unlink()
+    assert silent_generate() == (detections, commands)
+    assert silent == []
+
+
+def test_later_page_finishing_first_waits_for_the_earlier_one(tmp_path, monkeypatch):
+    from threading import Event
+
+    second_done, release_first = Event(), Event()
+    reported_while_blocked = []
+
+    def execute(image):
+        if image.stem == "page_001":
+            assert second_done.wait(5)
+            reported_while_blocked.extend(seen)
+            assert release_first.is_set() is False
+        else:
+            second_done.set()
+
+    images, seen, generate = _source_detector(tmp_path, monkeypatch, 2, workers=2, execute=execute)
+    generate()
+    assert reported_while_blocked == []
+    assert seen == [(1, 2), (2, 2)]
+
+
+@pytest.mark.parametrize("bad", ["identity", "missing_detection", "worker_error", "cancelled"])
+def test_rejected_failed_or_cancelled_page_is_never_counted(tmp_path, monkeypatch, bad):
+    from src.pipeline.detection.source_concurrency import SourceCancelled
+
+    def execute(image):
+        if image.stem != "page_002":
+            return None
+        if bad == "worker_error":
+            raise RuntimeError("page failed")
+        if bad == "cancelled":
+            raise SourceCancelled("cancelled")
+        if bad == "identity":
+            return {"image": str(image.with_name("page_001.png"))}
+        return {"image": str(image), "current_sr_detection": str(image.with_name("absent.json"))}
+
+    images, seen, generate = _source_detector(tmp_path, monkeypatch, 3, workers=1, execute=execute)
+    with pytest.raises((ValueError, FileNotFoundError, RuntimeError)):
+        generate()
+    assert seen == [(1, 3)]
+
+
+def test_dry_run_and_duplicate_inputs_report_no_source_page(tmp_path, monkeypatch):
+    images, seen, generate = _source_detector(tmp_path, monkeypatch, 2, workers=1, dry_run=True)
+    generate()
+    assert seen == []
+
+    from src.pipeline.detection.source_concurrency import SourceJobs
+
+    with pytest.raises(ValueError, match="Duplicate source inputs"):
+        list(SourceJobs(5).ordered([images[0], images[0]], str, 1, tmp_path / "events.jsonl"))
+
+
+@pytest.mark.parametrize("observe", [False, True])
+def test_source_page_callback_reaches_the_batch_detector(tmp_path, monkeypatch, observe):
+    received = []
+
+    class Detector:
+        def __init__(self, **kwargs):
+            received.append(kwargs["on_source_page_completed"])
+
+        def run(self):
+            raise RuntimeError("stop after construction")
+
+    monkeypatch.setattr(
+        dense_orchestrator_batch_sr, "BatchSRVerifiedProfileHybridDetector", Detector
+    )
+
+    def callback(completed, total):
+        pass
+
+    with pytest.raises(RuntimeError, match="stop after construction"):
+        detection.run_detection_step(
+            {"detection": _detection()},
+            [],
+            [],
+            "run",
+            tmp_path,
+            dry_run=True,
+            **({"on_source_page_completed": callback} if observe else {}),
+        )
+    assert received == [callback if observe else None]
+
+
+@pytest.mark.parametrize("sink_fails", [False, True])
+def test_source_page_progress_reaches_the_engine_stream(tmp_path, monkeypatch, sink_fails):
+    pdf = tmp_path / "score.pdf"
+    with fitz.open() as document:
+        document.new_page(width=144, height=180)
+        document.save(pdf)
+    events = []
+
+    def detector(config, images, page_ids, run_id, run_dir, *, on_source_page_completed, **kwargs):
+        on_source_page_completed(1, 2)
+        on_source_page_completed(2, 2)
+        probe = run_dir / "synthetic_probe"
+        hybrid = run_dir / "synthetic_hybrid"
+        result = hybrid / "hybrid_results" / "page_001_hybrid.json"
+        result.parent.mkdir(parents=True)
+        result.write_text('{"barlines": []}', encoding="utf-8")
+        probe.mkdir()
+        return {"commands": [], "probe_output_dir": probe, "hybrid_output_dir": hybrid}
+
+    def sink(event):
+        events.append(event)
+        if sink_fails and event.detail_code == "detection.source_page_completed":
+            raise OSError("observer failed")
+
+    monkeypatch.setattr("src.pipeline.orchestrator.run_detection_step", detector)
+    config_path = tmp_path / "config.yaml"
+    write_yaml(
+        config_path,
+        {
+            "inputs": {"pdf_path": str(pdf), "pdf_to_images": {"pages": "1", "dpi": 72}},
+            "steps": {"pdf_to_images": True, "detection": True},
+            "detection": {"homr_profile": "maintained_original", "staff_mask_dir": None},
+        },
+    )
+    run_dir = run_pipeline(
+        config_path, run_id="synthetic", output_root=tmp_path / "runs", on_progress=sink
+    )
+    assert (run_dir / "manifest.json").is_file()
+    pages = [e for e in events if e.detail_code == "detection.source_page_completed"]
+    assert [
+        (e.kind.value, e.stage_id, e.page_number, e.completed_units, e.total_units, e.unit)
+        for e in pages
+    ] == [
+        ("stage_progress", "score_detection", 1, 1, 2, "page"),
+        ("stage_progress", "score_detection", 2, 2, 2, "page"),
+    ]
+    assert events[-1].kind.value == "job_succeeded"

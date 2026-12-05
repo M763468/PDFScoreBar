@@ -120,7 +120,10 @@ launcher for that directory.
    Output PDFs are named `<input_stem>_score_numbered.pdf` from the uploaded
    or input filename stem.
 2. The job list shows the queue position, current and remaining steps, and elapsed
-   time. Page counts apply to the current step. The time since the last engine
+   time. Page counts apply to the current step. While recognizing a score,
+   **Page analysis N of M done** counts one part of that step: further score
+   detection follows even after every page is counted, and some parts of the step
+   report nothing. The time since the last engine
    update can grow during a long step and cannot tell whether work is advancing.
    The first GPU run may spend extra time compiling kernels. Once similar scores
    have been processed successfully on the same runtime, the list can show

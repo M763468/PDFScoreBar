@@ -21,7 +21,11 @@ from src.pipeline.detection import (
 )
 from src.pipeline.detection.config import resolve_detector_route
 from src.pipeline.detection.model_selection import model_validation_mode
-from src.pipeline.engine_telemetry import SR_COMPLETED_DETAIL_CODE, TelemetryRecorder
+from src.pipeline.engine_telemetry import (
+    SOURCE_PAGE_COMPLETED_DETAIL_CODE,
+    SR_COMPLETED_DETAIL_CODE,
+    TelemetryRecorder,
+)
 from src.pipeline.review.manual_correction_materializer import (
     materialize_manual_correction_review_package,
 )
@@ -154,6 +158,16 @@ class PipelineOrchestrator:
 
     def _report_sr_completed(self) -> None:
         self._telemetry_progress("score_detection", detail_code=SR_COMPLETED_DETAIL_CODE)
+
+    def _report_source_page_completed(self, completed: int, total: int) -> None:
+        self._telemetry_progress(
+            "score_detection",
+            page_number=completed,
+            completed_units=completed,
+            total_units=total,
+            unit="page",
+            detail_code=SOURCE_PAGE_COMPLETED_DETAIL_CODE,
+        )
 
     def _telemetry_progress(
         self,
@@ -528,7 +542,14 @@ class PipelineOrchestrator:
                     self.run_dir,
                     dry_run=self.dry_run,
                     in_memory_images=mem_images if not persist_to_disk else None,
-                    **({"on_sr_completed": self._report_sr_completed} if self.telemetry else {}),
+                    **(
+                        {
+                            "on_sr_completed": self._report_sr_completed,
+                            "on_source_page_completed": self._report_source_page_completed,
+                        }
+                        if self.telemetry
+                        else {}
+                    ),
                 )
             commands.extend(det_result["commands"])
             probe_output_dir = det_result["probe_output_dir"]

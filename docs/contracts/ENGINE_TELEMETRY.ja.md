@@ -1,6 +1,6 @@
 # エンジンの構造化テレメトリ契約
 
-<!-- translation: {"original":"ENGINE_TELEMETRY.md","source":{"sha256":"045d547ba9588702bd90346b7e157c57f881b1a5d954e4f804e512972b78b86b"},"state":"reviewed"} -->
+<!-- translation: {"original":"ENGINE_TELEMETRY.md","source":{"sha256":"26791ba44b6eefb16044513809672f29a2d6e1cfcddce17d3cba0fa083e5e0c9"},"state":"reviewed"} -->
 
 [English / 原文](ENGINE_TELEMETRY.md)（英語正本）
 
@@ -77,6 +77,7 @@ Issue #339は、ProgressEventに2つの任意フィールドを追加する。
 | pdf_render.page_prepared | メモリ内のレンダリング・リサイズ済みページが1つ準備できた。そのページのレンダリング完了直後に出力する |
 | detection.source_generation_and_scoring | dense/standard 検出の粗粒度スパン |
 | detection.sr_completed | 拡大した楽譜画像の一括準備と検証が完了し、楽譜認識は継続中 |
+| detection.source_page_completed | 1ページ分の検出用ソースデータを回収して検証した。score_detectionは継続中 |
 | measure_construction.page_completed | 1ページの基礎構築・番号付け処理が完了した |
 | mmr.page_completed | 準備済みの1ページでMMR バッチ出力が完了した |
 | mmr.skipped_missing_numbering_base | 必須の基礎番号付け成果物がなく、MMRがそのページを処理できなかった |
@@ -132,6 +133,8 @@ completed_units / total_unitsがある場合:
 呼び出し側はcompleted_units / total_unitsを表示してよいが、ページごとの作業量が同じとは仮定してはならない。特にdense ソース生成やモデル処理はフェーズごとのバッチになり得て、ページの処理コストも大きく異なる。UIが動いているように見せるためだけに、架空の滑らかな進捗率を出してはならない。
 
 そのため、現在のdense 検出境界は、内部の全ページSR・ページ別ワーカーグラフを均一なページカウンターに見せかけず、粗粒度のscore_detection スパンとして報告する。
+
+このスパン内の `detection.source_page_completed` は、ページ別の検出用ソース生成という一部の作業単位を表す `stage_progress` イベントである。`completed_units` / `total_units`（unitは`page`）はエンジンが回収して検証したページ結果の数で、`page_number` はその最新の通し番号である。`score_detection` 全体の完了率ではない。両者が等しくなった後も、hybrid consensus、dense候補の再構成、CNN scoringが続く。結果は入力順に回収するため、複数ワーカーでは先に終わった後続ページも、前のページの回収後に報告する。失敗・取り消しになったページは数えず、dry runではこのイベントを出さない。先行するSRバッチ（`detection.sr_completed` まで）、最初のページ結果までの処理、最後のページ結果より後の処理には、途中の通知がない。
 
 ## 5. 時間計測の意味
 
@@ -270,6 +273,11 @@ JSONL進捗は機械可読であり、コンソール・ファイルログの文
 うち大きい方を超えたときは推定を表示しません。全体進捗は完了工程の実測を、完了実測と
 未完了工程の予測中央値の合計で割った値です。公開までは99%を上限とし、工程の境界で更新します。
 待機列の先頭には実行中ジョブの推定範囲を使用できます。最終通知からの時間は通知受領間隔です。
+
+最新のイベントが `detection.source_page_completed` の間、`activity` は
+`detection_source_pages: true` を持ち、`progress` のページ数がページ別ソース生成の数であることを
+示します。ブラウザーはそのように表示します。このイベントは計測区間を分けず、推定と計測履歴を
+変えません。最終エンジン通知からの時間だけが更新されます。
 
 `GET /api/jobs` は実行中のジョブに `activity` で工程と時間を返します。
 `remaining_seconds` と、待機中の `start_remaining_seconds` は秒単位の上下限の組か null です。

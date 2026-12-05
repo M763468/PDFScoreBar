@@ -88,6 +88,7 @@ def run_detection_step(
     dry_run: bool,
     in_memory_images: Dict[str, Any] | None = None,
     on_sr_completed: Callable[[], None] | None = None,
+    on_source_page_completed: Callable[[int, int], None] | None = None,
 ) -> Dict[str, Any]:
     """Run the single verified dense detector route (#522)."""
     _detector_route(config)
@@ -105,4 +106,9 @@ def run_detection_step(
         dry_run=dry_run,
         in_memory_images=in_memory_images,
         **({"on_sr_completed": on_sr_completed} if on_sr_completed is not None else {}),
+        **(
+            {"on_source_page_completed": on_source_page_completed}
+            if on_source_page_completed is not None
+            else {}
+        ),
     )

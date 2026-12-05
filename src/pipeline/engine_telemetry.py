@@ -23,6 +23,7 @@ from src.pipeline.engine_contract import (
 logger = logging.getLogger(__name__)
 
 SR_COMPLETED_DETAIL_CODE = "detection.sr_completed"
+SOURCE_PAGE_COMPLETED_DETAIL_CODE = "detection.source_page_completed"
 SCORE_DETECTION_AFTER_SR = "score_detection_after_sr"
 
 TELEMETRY_SUMMARY_SCHEMA = "pdfscorebar.engine.telemetry_summary.v1"
@@ -555,6 +556,13 @@ class ProgressEstimate:
         return {
             "stage_id": stage,
             **({"detection_images_ready": True} if self.stage == SCORE_DETECTION_AFTER_SR else {}),
+            # The latest page counts cover per-page source data, not the whole step.
+            **(
+                {"detection_source_pages": True}
+                if self.event is not None
+                and self.event.detail_code == SOURCE_PAGE_COMPLETED_DETAIL_CODE
+                else {}
+            ),
             "stage_number": visible_position + 1 if visible_position is not None else None,
             "stage_count": len(self.visible_stages) if visible_position is not None else None,
             "remaining_stages": (

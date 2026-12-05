@@ -16,7 +16,11 @@ import pytest
 
 from src.pipeline.engine_contract import ArtifactDescriptor, JobResult, JobStatus, ProgressEvent
 from src.pipeline.engine_input_safety import ValidatedPageMetadata, ValidatedPdfMetadata
-from src.pipeline.engine_telemetry import SCORE_DETECTION_AFTER_SR, SR_COMPLETED_DETAIL_CODE
+from src.pipeline.engine_telemetry import (
+    SCORE_DETECTION_AFTER_SR,
+    SOURCE_PAGE_COMPLETED_DETAIL_CODE,
+    SR_COMPLETED_DETAIL_CODE,
+)
 from tools.browser_jobs.jobs import MAX_BYTES, TIMING_STAGES, Jobs, exclusive_root
 from tools.browser_jobs.server import create_server
 from tools.browser_jobs.timing_history import (
@@ -688,3 +692,58 @@ def test_timing_history_keeps_only_newest_records_and_ignores_symlinked_file(tmp
     assert linked.records == []
     linked.add(_history_record(1))
     assert outside.read_text() == "untouched"
+
+
+def test_source_page_counts_stay_with_their_job_across_reloads_and_failure(tmp_path):
+    reported, release = Event(), Event()
+    sinks = []
+
+    def run(pdf, output, pages, *, job_id_factory, on_progress):
+        job_id = job_id_factory()
+        sinks.append((job_id, on_progress))
+        for sequence, stage in enumerate(TIMING_STAGES[:4]):
+            on_progress(ProgressEvent(job_id, sequence, "stage_started", stage))
+
+        def source_page(sequence, completed, owner=job_id):
+            on_progress(
+                ProgressEvent(
+                    owner,
+                    sequence,
+                    "stage_progress",
+                    "score_detection",
+                    page_number=completed,
+                    completed_units=completed,
+                    total_units=19,
+                    unit="page",
+                    detail_code=SOURCE_PAGE_COMPLETED_DETAIL_CODE,
+                )
+            )
+
+        if len(sinks) == 1:
+            source_page(10, 2)
+            source_page(10, 5)  # duplicate sequence
+            source_page(9, 1)  # out of order
+            source_page(11, 7, "job-" + "f" * 32)  # another job's event
+            reported.set()
+            assert release.wait(5)
+        raise OSError("test engine failure")
+
+    jobs = Jobs(tmp_path, run_job=run)
+    try:
+        first, second = (jobs.submit(BytesIO(b"x"), 1, "score.pdf", [1]) for _ in range(2))
+        assert reported.wait(3)
+        for _ in range(2):  # a reload reads the same server state
+            listed = {job["id"]: job for job in jobs.list()}
+            progress = listed[first]["progress"]
+            assert (progress["completed_units"], progress["total_units"]) == (2, 19)
+            assert "detail_code" not in progress
+            assert listed[first]["activity"]["detection_source_pages"] is True
+            assert "activity" not in listed[second] and "progress" not in listed[second]
+        release.set()
+        wait_until_finished(jobs)
+        for job in jobs.list():
+            assert job["status"] == "failed"
+            assert "activity" not in job and "progress" not in job
+    finally:
+        release.set()
+        jobs.close()

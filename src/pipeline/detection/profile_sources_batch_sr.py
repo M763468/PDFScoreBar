@@ -60,9 +60,16 @@ def _retain_source_diagnostics(worker_output: Path) -> None:
 class BatchSRProfileHybridDetector(ProfileHybridDetector):
     """Verified profile detector with a dedicated reusable current-SR phase."""
 
-    def __init__(self, *, on_sr_completed: Callable[[], None] | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        on_sr_completed: Callable[[], None] | None = None,
+        on_source_page_completed: Callable[[int, int], None] | None = None,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self.on_sr_completed = on_sr_completed
+        self.on_source_page_completed = on_source_page_completed
         self._last_sr_batch_result: dict[str, Any] | None = None
 
     def _support_worker(
@@ -485,6 +492,10 @@ class BatchSRProfileHybridDetector(ProfileHybridDetector):
             child_commands = payload.get("commands")
             if isinstance(child_commands, list):
                 commands.extend(child_commands)
+            # Results are collected in input order: a later page that already
+            # finished is not counted until the earlier ones are verified.
+            if self.on_source_page_completed is not None:
+                self.on_source_page_completed(len(current_sr_detections), len(self.images))
 
         return current_sr_detections, commands
 

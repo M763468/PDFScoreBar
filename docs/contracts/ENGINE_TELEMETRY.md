@@ -94,6 +94,7 @@ Current config-first codes include:
 | pdf_render.page_prepared | one rendered/resized in-memory page is prepared; emitted immediately after that page render completes |
 | detection.source_generation_and_scoring | coarse dense/standard detection span |
 | detection.sr_completed | the batch of upscaled score images has been prepared and verified; score recognition continues |
+| detection.source_page_completed | one page's detector source data has been collected and verified; score_detection continues |
 | measure_construction.page_completed | one page completed base construction/numbering work |
 | mmr.page_completed | one prepared page completed MMR batch output |
 | mmr.skipped_missing_numbering_base | MMR could not process that page because its required base numbering artifact was absent |
@@ -172,6 +173,16 @@ active.
 
 The current dense detection boundary is therefore reported as a coarse score_detection span rather
 than pretending the internal all-pages SR / page-local worker graph is a uniform page counter.
+
+Within that span, `detection.source_page_completed` is a `stage_progress` event for one sub-unit:
+per-page detector source generation. `completed_units` / `total_units` (unit `page`) count the page
+results the engine has collected and verified, and `page_number` is that count's latest ordinal.
+They are not a completion fraction of `score_detection`: when the two counts are equal, hybrid
+consensus, dense candidate reconstruction and CNN scoring still follow. Results are collected in
+input order, so with several workers a later page that finished first is reported only after the
+earlier ones. A failed or cancelled page is never counted, and a dry run emits no such event.
+The preceding SR batch (until `detection.sr_completed`), the work before the first page result, and
+the work after the last page result have no intermediate notifications.
 
 ## 5. Timing semantics
 
@@ -343,6 +354,11 @@ observed phase maximum plus half its spread, or when the range width exceeds the
 phases divided by that time plus median predicted work for the unfinished phases, capped at 99%.
 Only phase transitions advance the fraction. The queue head can use the running job's range as
 its estimated time to start. Time since the last engine notification measures event receipt.
+
+While the latest event is `detection.source_page_completed`, `activity` carries
+`detection_source_pages: true`, which scopes the `progress` page counts to per-page source
+generation. The browser labels them accordingly. These events do not split a timing phase or change
+the forecast or the timing history; they only restart the time since the last engine notification.
 
 `GET /api/jobs` returns `activity` for running jobs with the stage ID, position, remaining
 stages and timing fields. `remaining_seconds` and the queued job's `start_remaining_seconds`

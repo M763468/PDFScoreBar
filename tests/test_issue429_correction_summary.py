@@ -189,7 +189,11 @@ def test_other_ops_are_ignored_and_not_counted_in_records():
         ({"items": [{"op": "add_barline", "page": 1, "bbox": [0, 1, 2]}]}, None, None),
         ({"items": [{"op": "add_barline", "page": 1, "bbox": [0, 1, 2, "3"]}]}, None, None),
         ({"items": [{"op": "remove_barline", "page": 1, "bbox": [0, 1, 2, False]}]}, None, None),
-        ({"items": [{"op": "remove_barline", "page": 1, "bbox": [0, 1, 2, float("nan")]}]}, None, None),
+        (
+            {"items": [{"op": "remove_barline", "page": 1, "bbox": [0, 1, 2, float("nan")]}]},
+            None,
+            None,
+        ),
         (None, {"items": "not-a-list"}, None),
         (None, {"items": ["not-a-dict"]}, None),
         (None, {"items": [{"page": 1, "system": 1, "measure": 1}]}, None),
@@ -198,8 +202,36 @@ def test_other_ops_are_ignored_and_not_counted_in_records():
         (None, {"items": [{"op": "suppress", "page": 1, "system": 1}]}, None),
         (None, {"items": [{"op": "suppress", "page": 1, "system": True, "measure": 1}]}, None),
         (None, {"items": [{"op": "set_measure_span", "page": 1, "system": 1, "measure": 1}]}, None),
-        (None, {"items": [{"op": "set_measure_span", "page": 1, "system": 1, "measure": 1, "measure_span": 0}]}, None),
-        (None, {"items": [{"op": "set_measure_span", "page": 1, "system": 1, "measure": 1, "measure_span": True}]}, None),
+        (
+            None,
+            {
+                "items": [
+                    {
+                        "op": "set_measure_span",
+                        "page": 1,
+                        "system": 1,
+                        "measure": 1,
+                        "measure_span": 0,
+                    }
+                ]
+            },
+            None,
+        ),
+        (
+            None,
+            {
+                "items": [
+                    {
+                        "op": "set_measure_span",
+                        "page": 1,
+                        "system": 1,
+                        "measure": 1,
+                        "measure_span": True,
+                    }
+                ]
+            },
+            None,
+        ),
         (None, {"items": [{"op": "suppress", "page": 1, "target": {}}]}, None),
         (None, {"items": [{"op": "suppress", "page": 1, "target": "bad"}]}, None),
         (None, {"items": [{"op": "suppress", "page": 1, "target": {"bbox": [1, 2, 3]}}]}, None),
@@ -238,3 +270,34 @@ def test_inputs_are_not_mutated():
     assert barline_payload == barline_before
     assert mmr_payload == mmr_before
     assert auto_mmr_payload == auto_before
+
+
+def test_measure_span_one_is_no_mmr_like_suppress():
+    mmr_payload = {
+        "items": [
+            # (1, 1, 1): span 1 with no auto MMR -> no_effect (an ordinary measure is not a missed detection)
+            {"op": "set_measure_span", "page": 1, "system": 1, "measure": 1, "measure_span": 1},
+            # (1, 1, 2): span 1 where auto has skip=3 -> false_positive (the MMR was removed)
+            {"op": "set_measure_span", "page": 1, "system": 1, "measure": 2, "measure_span": 1},
+            # (1, 1, 3): span 1 where auto skip is 0 -> no_effect
+            {"op": "set_measure_span", "page": 1, "system": 1, "measure": 3, "measure_span": 1},
+            # (1, 1, 4): span 2 stays a real MMR correction -> missed
+            {"op": "set_measure_span", "page": 1, "system": 1, "measure": 4, "measure_span": 2},
+        ]
+    }
+    auto_mmr_payload = {
+        "measure_overrides": [
+            {"page": 1, "system": 1, "measure": 2, "skip": 3},
+            {"page": 1, "system": 1, "measure": 3, "skip": 0},
+        ]
+    }
+    assert summarize_corrections(None, mmr_payload, auto_mmr_payload)["mmr"] == {
+        "records": 4,
+        "superseded": 0,
+        "missed": 1,
+        "false_positive": 1,
+        "length_changed": 0,
+        "unchanged": 0,
+        "no_effect": 2,
+        "anchored_unclassified": 0,
+    }

@@ -178,7 +178,8 @@ def _summarize_mmr(
 
     for key, (op, measure_span) in latest_by_key.items():
         auto_skip = auto_skips.get(key)
-        if op == "set_measure_span" and measure_span is not None:
+        # measure_span=1 is skip=0 (no multi-measure rest), the same as a suppress.
+        if op == "set_measure_span" and measure_span is not None and measure_span > 1:
             if auto_skip is None:
                 counts["missed"] += 1
             elif measure_span - 1 == auto_skip:

@@ -678,6 +678,7 @@
   ],
   "source_excluded": {
     "src/common/barline_units.py": "evaluation/test geometry utility; no current runtime caller",
+    "src/pipeline/review/correction_summary.py": "develop-only analysis helper that classifies saved barline/MMR corrections for #429; no runtime caller",
     "src/homr_eval_scripts/__init__.py": "HOMR evaluation/reproduction compatibility adapter; production owns src/homr_runtime and maintained profile backends",
     "src/homr_eval_scripts/core/__init__.py": "HOMR evaluation/reproduction compatibility adapter; production owns src/homr_runtime and maintained profile backends",
     "src/homr_eval_scripts/core/diagnostics.py": "evaluation-only cluster, candidate and gap diagnostics; not imported by maintained workers",
@@ -792,6 +793,7 @@
     "developer_tool": [
       "tests/test_issue447_profiling_tools.py",
       "tests/test_issue447_source_scheduling.py",
+      "tests/test_issue429_correction_summary.py",
       "tests/test_manual_gui_server.py",
       "tests/test_movement_boundary_candidates.py",
       "tests/test_movement_boundary_cli_provenance.py",

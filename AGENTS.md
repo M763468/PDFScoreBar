@@ -1,157 +1,135 @@
-# AGENTS.md
+# AGENTS.md — PDFScoreBar
 
-Repository-specific guidance for AI agents and human-assisted development.
+Repository-specific guidance for AI agents and human-assisted development. Keep it limited to
+durable rules. Task plans, branch or container state, run tags, and handoff notes do not belong here.
 
-Keep this file limited to durable PDFScoreBar rules. Task-specific plans, current branch state,
-container state, run tags, and issue handoff notes do not belong here.
+## Start here
 
-## 1. Resolve the active task from current evidence
-
-- Treat the latest user instruction as the active scope.
-- For changing facts, verify the current Issue/PR, repository source/tests, and Git state instead of
-  trusting an older chat, handoff, generated graph, or historical document.
-- Use older Issues and history documents only when they materially explain a contract, regression
-  guard, accepted result, or design lineage for the current task.
+- Treat the latest user instruction as the active scope. If your local CLI configuration loads a
+  shared operating contract, follow it as well; when rules conflict, the stricter one applies.
+- Verify changing facts in the current Issue/PR, source, tests, and Git state (`git log -5`), not in
+  an older chat, handoff, generated graph, or historical document.
 - When sources disagree, prefer current source/tests and the latest authoritative record for the same
-  target. Preserve superseded results as history rather than averaging them with corrected results.
+  target. Preserve superseded results as history; do not average them with corrected results.
+- Read only what the task needs: this file, the active Issue/PR, then the focused docs listed in
+  [Code Map & Docs](#code-map--docs). Use older Issues and history documents only when they explain a
+  contract, regression guard, accepted result, or design lineage for the task.
 
-## 2. Work autonomously inside the authorized scope
+## Purpose & Scope
 
-- Once implementation, validation, or PR creation is authorized, carry the task through without
-  repeated confirmation loops.
-- Ask for approval only when a destructive or irreversible operation is not already implied by the
-  task, such as deleting user data, force-updating shared history, removing retained datasets/models,
-  or merging a PR.
-- Do not expand the implementation beyond the requested task. Report unrelated improvements
-  separately.
-- Investigation-only requests should remain read-only unless the user or active task explicitly
-  authorizes implementation.
+- Purpose: add measure numbers to PDF scores, and provide a browser application to review detections,
+  record corrections, and generate a corrected final PDF. The supported runtime is Linux with an
+  NVIDIA GPU and Docker.
+- Out of scope: service and control-plane concerns such as an HTTP API, queue, database,
+  authentication, or billing. `docs/architecture/FUTURE_SERVICE_ARCHITECTURE.md` is a roadmap, not
+  current behavior.
+- Carry authorized implementation, validation, or PR creation through without repeated confirmation.
+  Keep investigation-only requests read-only. Do not expand the requested task; report unrelated
+  improvements separately.
 
-## 3. Branch and GitHub policy
+## Invariants
 
-- Normal feature, fix, refactor, documentation, and performance work branches from `develop` and
-  opens a PR to `develop`; `main` is the stable/release branch. See `docs/dev/BRANCH_POLICY.md` when
-  creating or changing branches or PRs.
-- Use a topic branch. Do not merge to `develop` or `main` automatically.
-- Create normal issue worktrees at `<manager-checkout>/.worktrees/issue<N>`; add a purpose
-  suffix only for simultaneous work on one Issue. Follow
-  `docs/dev/LOCAL_VALIDATION.md` for the worktree/mount contract and environment selection.
-- An Issue is useful when the task is Issue-driven, but repository maintenance does not require
-  inventing an Issue solely to satisfy an agent workflow.
-- When creating a PR, follow `.github/pull_request_template.md`. Use `N/A` for Related Issue when
-  there is genuinely no Issue.
-- When asked to create an Issue, follow the matching `.github/ISSUE_TEMPLATE/`.
-- Remove temporary body files created during the task.
+### Branches and approval
 
-## 4. Environment and command selection
+- Use a topic branch from `develop` for normal work, documentation included, and open the PR to
+  `develop`. Read `docs/dev/BRANCH_POLICY.md` before creating or changing branches or PRs. Never merge
+  to `develop` or `main` automatically.
+- `main` is a sealed distribution, not a working branch. It holds only the files selected by
+  `docs/MINIMAL_MAINLINE_SURFACE.json`, the license overlay, and generated provenance. Target it only
+  for release, hotfix, or promotion work that an Issue explicitly requires; promotions use a candidate
+  built by `tools/release_candidate.py`. Any extra file, this one included, fails
+  `tools/materialize_distribution.py check`.
+- The formal license material lives only on `main`. Do not copy it to `develop`.
+- Ask before a destructive or irreversible operation that the task does not already imply, such as
+  deleting user data, force-updating shared history, removing retained datasets or models, or merging.
+- This repository is public. Keep secrets, tokens, private score data, and personal information out of
+  git, Issues, and PRs.
 
-- Read `docs/dev/ENVIRONMENTS.md` when the task will run Docker, GPU, models, datasets, the full
-  pipeline, or another environment-sensitive command. Do not require it for unrelated docs or
-  static repository edits.
-- Run repository pytest in the Docker validation environment from
-  `docs/dev/LOCAL_VALIDATION.md#python-and-pytest`: the persistent pytest container, or a
-  disposable container from the pytest validation image for Git-dependent suites. Do not assume
-  host Python or local `.venv*` interpreters match CI or have the project dependencies, and do not
-  build an ad-hoc environment while that route is available.
-- Prefer maintained Makefile targets and existing scripts when they fit the task, but inspect current
-  source/help before assuming a target, container name, interpreter path, or local mount is current.
-- If GPU, Docker, dataset, model, sandbox, or network constraints block a check, report the attempted
-  check and exact reason. Do not treat a blocked check as a pass.
-- Keep large datasets, model artifacts, caches, and generated evaluation output out of git unless an
-  explicit retention policy says otherwise.
-- Keep issue-scoped generated logs and retained artifacts under one issue root:
-  `logs/issue<N>/<category-or-purpose>/<run-or-artifact>/...`. For Issue-scoped work this takes
-  precedence over the repository-wide category roots in `logs/README.md`; use those category names
-  inside the Issue root when helpful, and do not duplicate the same run in both locations. Do not
-  create new sibling roots such as `logs/issue<N>_foo` and `logs/issue<N>_bar` for the same
-  Issue. Preserve existing historical directories unless a deliberate migration is needed; do not
-  rewrite old evidence solely for cleanup.
-
-## 5. Validation
-
-- Use `docs/dev/VALIDATION_POLICY.md` to choose validation based on changed behavior and risk.
-- Run the smallest checks that establish the relevant contract, then add smoke/full evaluation only
-  when the change category requires it.
-- Do not impose universal `make format`, `make lint`, GPU smoke, or full-evaluation gates on changes
-  for which the validation policy says they are irrelevant.
-- Carry authorized implementation through relevant validation and review of the resulting diff. If
-  blocked, report the exact constraint and remaining work. After a check passes, do not repeat or
-  broaden it unless new evidence raises a concern.
-- Disposable local checks such as focused tests, lint, and formatting may be run without waiting for
-  approval. Follow existing boundaries for destructive operations, costly evaluations, and external
-  writes.
-- Add or update tests when behavior changes. For docs-only or metadata-only work, state why runtime
-  tests are not applicable.
-- Before reporting completion, follow the evidence format in
-  `docs/dev/VALIDATION_POLICY.md`: distinguish passed, failed, blocked, and not run for this
-  attempt; identify the tested commit/diff and command. Keep historical results separate.
-- For environment-sensitive checks, use the preflight and available runner guidance in
-  `docs/dev/LOCAL_VALIDATION.md`; keep runtime setup details in the linked environment docs.
-
-## 6. Evaluation and experiment invariants
+### Evaluation and experiments
 
 For performance, detector, evaluation, model/runtime, or replacement investigations:
 
-- treat the user/Issue acceptance criteria, primary metrics, target dataset, and required regression
-  gates as the evaluation contract for that run;
-- do not redefine success after seeing results: switching the primary metric, narrowing the dataset,
-  excluding failing cases, changing tolerance/seed/filter/config, or introducing a compensating
-  threshold change creates a new experiment and does not erase the original result;
-- report every originally required gate and any regression even when another metric improves; never
-  describe accuracy/quality as preserved unless the agreed regression gates actually pass;
-- compare candidates on equivalent inputs before making causal performance claims;
-- record enough provenance to reproduce material results: source/candidate commit, runtime/model
-  identity, fixed inputs/config, command, and retained log/artifact path;
-- keep production behavior unchanged until the candidate passes the required correctness gate;
-- treat silent fallback or unknown runtime provenance as invalid evidence;
-- do not compensate for a component change by silently retuning unrelated thresholds;
-- reuse retained outputs for corrected rescoring when the outputs remain valid instead of rerunning
-  expensive inference solely because an evaluation harness was wrong;
-- validate the semantic downstream contract when geometry/grouping changes; raw count or byte
-  equality alone may be insufficient;
-- prefer `unit_size` or another documented resolution-normalized unit for new geometric thresholds
-  unless the relevant contract explicitly requires pixel coordinates.
+- The user/Issue acceptance criteria, primary metrics, target dataset, and required regression gates
+  are the evaluation contract for that run.
+- Do not redefine success after seeing results. Switching the primary metric, narrowing the dataset,
+  excluding failing cases, changing tolerance/seed/filter/config, or adding a compensating threshold
+  change creates a new experiment and does not erase the original result.
+- Report every required gate and any regression, even when another metric improves. Never describe
+  accuracy or quality as preserved unless the agreed regression gates pass.
+- Compare candidates on equivalent inputs before making causal performance claims.
+- Record source/candidate commit, runtime/model identity, fixed inputs/config, command, and retained
+  log/artifact path. Silent fallback or unknown runtime provenance is invalid evidence.
+- Keep production behavior unchanged until the candidate passes the required correctness gate, and do
+  not compensate for a component change by silently retuning unrelated thresholds.
+- Reuse retained outputs that are still valid for corrected rescoring; do not rerun expensive
+  inference solely because an evaluation harness was wrong.
+- When geometry or grouping changes, validate the semantic downstream contract. Raw count or byte
+  equality alone may be insufficient.
+- Prefer `unit_size` or another documented resolution-normalized unit for new geometric thresholds
+  unless the relevant contract requires pixel coordinates.
+- If the contract itself must change, state the change and reason, keep the result under the old
+  contract visible, and obtain user/Issue approval before using the new one as the pass/fail criterion.
 
-If the evaluation contract itself must change, state the proposed change and reason explicitly. Keep
-the result under the old contract visible, and obtain user/Issue approval before treating the new
-contract as the authoritative pass/fail criterion.
+## Environment & Verification
 
-## 7. Skills and auxiliary agents
+- Read `docs/dev/ENVIRONMENTS.md` before running Docker, GPU, models, datasets, or the full pipeline.
+  Unrelated docs or static edits do not need it. For environment-sensitive checks, follow the preflight
+  in `docs/dev/LOCAL_VALIDATION.md`.
+- Run repository pytest in the Docker environment from `docs/dev/LOCAL_VALIDATION.md#python-and-pytest`:
+  the persistent pytest container, or a disposable container from the pytest validation image for
+  Git-dependent suites. Do not assume host Python or a local `.venv*` matches CI, and do not build an
+  ad-hoc environment while that route is available.
+- Choose checks with `docs/dev/VALIDATION_POLICY.md`. Run the smallest checks that establish the
+  contract, and add smoke or full evaluation only when the change category requires it. Do not impose
+  universal format, lint, GPU, or full-evaluation gates.
+- Focused tests, lint, and formatting need no approval. Costly evaluations, destructive operations, and
+  external writes keep their existing boundaries.
+- Prefer maintained Makefile targets (`make help`) and existing scripts, but check current source/help
+  before assuming a target, container name, interpreter path, or mount.
+- Add or update tests when behavior changes. Never edit a test just to make it pass. For docs-only or
+  metadata-only work, state why runtime tests do not apply.
+- After a check passes, do not repeat or broaden it without new evidence of a problem.
+- If GPU, Docker, dataset, model, sandbox, or network constraints block a check, report the attempt and
+  the exact reason and remaining work. A blocked check is not a pass.
+- Before reporting completion, review the resulting diff and use the evidence format in
+  `docs/dev/VALIDATION_POLICY.md`: separate passed, failed, blocked, and not run, and name the tested
+  commit and command. Keep historical results separate.
 
-- Repository skills are optional helpers, not a mandatory routing layer.
-- Do not invoke a skill merely to read an Issue/PR, summarize a diff, create a PR, update docs,
-  generate tests, inspect dependencies, or report status when the task can be handled directly.
-- Use a repository skill only when its narrow, project-specific workflow materially improves the
-  result.
-- Read documentation contextually: start with this file and the active Issue/PR, then open only the
-  source, tests, and focused docs needed. Use `docs/HISTORY_INDEX.md` to locate older evidence instead
-  of loading historical material broadly.
-- Select a repository Skill only when its description clearly matches the task and it adds a
-  repository-specific procedure or capability. Do not enumerate or preload `.agents/skills/` for
-  routine work, and do not duplicate these rules in Skills. Prefer direct repository operations for
-  routine inspection, editing, testing, and summaries.
-- Graphify is an optional navigation aid for complex cross-module dependency/call-path questions.
-  Direct source/tests remain authoritative. Do not install, refresh, or rebuild Graphify merely
-  because a code question was asked.
-- Cross-model consultation (Codex/Gemini or other agents) is optional. Do not delegate by default,
-  and do not create consultation logs or lessons solely to satisfy an agent workflow.
+## Code Map & Docs
 
-## 8. Documentation and durable history
+- `src/pipeline/`: PDF jobs, detection, corrections, final output, engine contract.
+  `src/measure_numbering/`: grouping, MMR/OCR, numbering, overlay. `src/homr_runtime/`: pinned HOMR
+  inference. `src/common/`: shared geometry and model artifacts.
+- `tools/browser_jobs/` and `tools/review_correction/`: user job launcher and correction application.
+  `tools/gt_relabel_gui/` is the separate developer GT tool. `tools/issue*/` is retained
+  experiment and reproduction code.
+- `configs/dense_full_pipeline.yaml`: production config. `configs/smoke_test.yaml`: accuracy smoke.
+- `docs/README.md`: documentation guide. Contracts are in `docs/contracts/`, procedures in `docs/dev/`,
+  and the current design is `docs/architecture/PIPELINE_ARCHITECTURE.md`.
+- `docs/HISTORY_INDEX.md`: navigation to older evidence only. Do not treat it,
+  `docs/ai-workflow/LESSONS.md`, old Issue notes, or Graphify output as current state without checking
+  source and tests.
 
-- Keep durable design contracts and accepted experiment history in the repository or authoritative
-  Issue/PR record; keep transient plans and action queues out of general project documentation.
-- `docs/HISTORY_INDEX.md`, when present, is a navigation layer only. Read only the history lineage
-  relevant to the active task.
-- Do not treat `docs/ai-workflow/LESSONS.md`, old Issue notes, or generated Graphify output as current
-  repository state without checking current source/tests.
+## Repo-Specific Rules
 
-## 9. Completion report
-
-For non-trivial work, report:
-
-- what changed and why;
-- validation performed and its result;
-- checks skipped/deferred and the reason;
-- experiment/evaluation provenance when relevant;
-- remaining risks or decisions;
-- external actions taken, such as created/updated Issues or PRs.
+- **Worktrees**: create Issue worktrees at `<manager-checkout>/.worktrees/issue<N>`; add a purpose
+  suffix only for simultaneous work on one Issue. The mount contract is in
+  `docs/dev/LOCAL_VALIDATION.md`.
+- **Issues and PRs**: follow `.github/pull_request_template.md` and `.github/ISSUE_TEMPLATE/`. Do not
+  invent an Issue solely for workflow; use `N/A` for Related Issue. Remove temporary body files.
+- **Generated data**: keep large datasets, models, caches, and evaluation output out of git unless a
+  retention policy says otherwise. Put Issue-scoped logs and artifacts only under
+  `logs/issue<N>/<category-or-purpose>/<run-or-artifact>/`, not in sibling roots such as
+  `logs/issue<N>_foo`; this takes precedence over the category roots in `logs/README.md`. Do not
+  rewrite or move old evidence solely for cleanup.
+- **Records**: when behavior or a decision changes, update the relevant contract or `docs/dev/` guide.
+  Keep accepted experiment history in the repository or the authoritative Issue/PR, and keep transient
+  plans out of general documentation.
+- **Skills and other agents**: `.agents/skills/`, Graphify, and cross-model consultation are optional.
+  Handle routine inspection, editing, testing, and summaries directly. Use a skill only when its
+  description clearly matches and it adds a repository-specific procedure. Do not preload skills,
+  duplicate these rules in them, delegate by default, install or rebuild Graphify for a code question,
+  or create consultation logs or lessons solely to satisfy a workflow.
+- **Completion report**: for non-trivial work, state what changed and why, validation and results,
+  skipped checks and reasons, experiment provenance when relevant, remaining risks or decisions, and
+  external actions taken.
